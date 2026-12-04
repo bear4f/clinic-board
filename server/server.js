@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { openDb, hashPw, verifyPw, randomPw, today, addDays, DATA_DIR } from './db.js';
+import { openDb, hashPw, verifyPw, randomPw, today, addDays, ymd, DATA_DIR } from './db.js';
+import { xlsx } from './xlsx.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUB = path.join(ROOT, '..', 'public');
@@ -79,11 +80,18 @@ function loginFailed(ip) {
 }
 
 // ---------- 数据组装 ----------
-const ROLE = { guest: -1, viewer: 0, staff: 1, admin: 2 };
+const ROLE = { guest: -1, kiosk: -1, viewer: 0, staff: 1, admin: 2 };
 const GUEST = { id: 0, username: 'guest', name: '访客', role: 'guest' };
+const KIOSK = { id: 0, username: 'kiosk', name: '大屏', role: 'kiosk' };
 const publicView = () => getSetting('public_view', '1') === '1';
-const maskOn = u => u.role === 'viewer' || u.role === 'guest' || getSetting('mask_patients', '1') === '1';
-const hide = u => u.role === 'guest'; // 访客：不返回任何顾客信息和备注
+const maskOn = u => u.role === 'viewer' || u.role === 'guest' || u.role === 'kiosk' || getSetting('mask_patients', '1') === '1';
+const hide = u => u.role === 'guest' || u.role === 'kiosk'; // 访客 / 大屏：不返回任何顾客信息和备注
+const LIVE = "status NOT IN ('cancelled','rescheduled')"; // 改期的旧预约由新预约代替显示
+// 大屏链接：网址里带的密钥（#tv=…），由浏览器放在请求头里发来
+function kioskOk(req) {
+  const k = String(req.headers['x-kiosk-key'] || ''), want = getSetting('kiosk_key', '');
+  return !!(k && want && crypto.timingSafeEqual(Buffer.from(sha(k)), Buffer.from(sha(want))));
+}
 function bookingOut(b, u) {
   const m = maskOn(u);
   return { id: b.id, type: b.type, project: b.project, resource_id: b.resource_id, doctor_id: b.doctor_id, surgeon_id: b.surgeon_id,
@@ -93,19 +101,25 @@ function bookingOut(b, u) {
 function state(req, date) {
   const u = req.user, t = today();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) date = t;
-  const m = maskOn(u);
-  const resources = q('SELECT * FROM resources WHERE active=1 ORDER BY kind,sort,id').map(r => ({
-    id: r.id, kind: r.kind, name: r.name, sub: r.sub, icon: r.icon, status: r.status,
-    use: r.status === 'busy' ? { project: r.use_project, surgeon_id: r.use_surgeon_id, booking_id: r.use_booking_id,
-      patient: hide(u) ? '' : m ? mask(r.use_patient) : (r.use_patient || ''), note: hide(u) ? '' : (r.use_note || ''), since: r.use_since } : null }));
-  const live = q('SELECT * FROM bookings WHERE status!=? AND date IN (?,?) ORDER BY start', 'cancelled', date, t);
-  const marks = Object.fromEntries(q(`SELECT date,COUNT(*) c FROM bookings WHERE status!='cancelled' AND date BETWEEN ? AND ? GROUP BY date`,
-    t, addDays(t, 20)).map(r => [r.date, r.c]));
-  return {
+  const m = maskOn(u), lim = u.role === 'guest'; // 访客只看手术间/仪器是否在用
+  const resources = q('SELECT * FROM resources WHERE active=1 ORDER BY kind,sort,id').map(r => {
+    const expect = r.use_booking_id ? q1('SELECT dur FROM bookings WHERE id=?', r.use_booking_id)?.dur ?? null : null;
+    return { id: r.id, kind: r.kind, name: r.name, sub: r.sub, icon: r.icon, status: r.status,
+      use: r.status !== 'busy' ? null : lim ? { since: r.use_since, expect } : { project: r.use_project, surgeon_id: r.use_surgeon_id, booking_id: r.use_booking_id,
+        patient: hide(u) ? '' : m ? mask(r.use_patient) : (r.use_patient || ''), note: hide(u) ? '' : (r.use_note || ''), since: r.use_since, expect } };
+  });
+  const base = {
     version: VERSION, today: t, date, now: Date.now(),
     me: { id: u.id, username: u.username, name: u.name, role: u.role },
     settings: { clinic_name: getSetting('clinic_name', '手术室与光电排班'), mask: m, public_view: publicView() },
     resources,
+  };
+  if (lim) return { ...base, limited: true, doctors: [], options: { s: [], l: [] }, bookings: [], todays: [], marks: {} };
+  const live = q(`SELECT * FROM bookings WHERE ${LIVE} AND date IN (?,?) ORDER BY start`, date, t);
+  const marks = Object.fromEntries(q(`SELECT date,COUNT(*) c FROM bookings WHERE status IN ('scheduled','in_progress','done') AND date BETWEEN ? AND ? GROUP BY date`,
+    t, addDays(t, 20)).map(r => [r.date, r.c]));
+  return {
+    ...base,
     doctors: q('SELECT id,name,title,active FROM doctors ORDER BY sort,id'),
     options: { s: q("SELECT id,label FROM options WHERE kind='s' ORDER BY sort,id"), l: q("SELECT id,label FROM options WHERE kind='l' ORDER BY sort,id") },
     bookings: live.filter(b => b.date === date).map(b => bookingOut(b, u)),
@@ -196,6 +210,7 @@ on('POST', '/api/me/password', 'any', req => {
 on('GET', '/api/state', null, req => {
   req.user = loadUser(req);
   if (req.user?.must_change) bad('请先修改初始密码', 403, { must_change: true });
+  if (!req.user && kioskOk(req)) req.user = KIOSK;
   if (!req.user) { if (!publicView()) bad('请先登录', 401); req.user = GUEST; }
   return state(req, req.query.get('date'));
 });
@@ -230,11 +245,21 @@ on('POST', '/api/resources/:id/update', 'staff', (req, b, res, id) => {
   } catch (e) { db.exec('ROLLBACK'); throw e; }
   audit(req, '修改当前手术', r.name, { project: u.project, surgeon: u.surgeon_id }); return { ok: true };
 });
+// 结束使用：写一条使用记录（统计用），关联的预约标记为完成
+function endUse(r, end, byUser, auto = 0) {
+  db.exec('BEGIN');
+  try {
+    if (r.use_booking_id) run("UPDATE bookings SET status='done', actual_end=?, updated_by=?, updated_at=? WHERE id=? AND status='in_progress'", end, byUser, Date.now(), r.use_booking_id);
+    run('INSERT INTO usage(resource_id,project,surgeon_id,booking_id,date,start,end,auto,by_user) VALUES(?,?,?,?,?,?,?,?,?)',
+      r.id, r.use_project || '', r.use_surgeon_id, r.use_booking_id, ymd(new Date(r.use_since)), r.use_since, Math.max(end, r.use_since), auto, byUser);
+    run("UPDATE resources SET status='idle', use_project=NULL, use_surgeon_id=NULL, use_booking_id=NULL, use_patient=NULL, use_note=NULL, use_since=NULL, use_by=NULL WHERE id=?", r.id);
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+}
 on('POST', '/api/resources/:id/end', 'staff', (req, b, res, id) => {
   const r = resourceOr404(id), now = Date.now();
   if (r.status !== 'busy') bad('当前不在使用中');
-  if (r.use_booking_id) run("UPDATE bookings SET status='done', actual_end=?, updated_by=?, updated_at=? WHERE id=? AND status='in_progress'", now, req.user.id, now, r.use_booking_id);
-  run("UPDATE resources SET status='idle', use_project=NULL, use_surgeon_id=NULL, use_booking_id=NULL, use_patient=NULL, use_note=NULL, use_since=NULL, use_by=NULL WHERE id=?", r.id);
+  endUse(r, now, req.user.id);
   audit(req, '结束使用', r.name, { project: r.use_project, minutes: Math.round((now - r.use_since) / 60e3) }); return { ok: true };
 });
 
@@ -248,7 +273,8 @@ on('POST', '/api/bookings', 'staff', req => {
   audit(req, '新建预约', `#${id}`, `${n.date} ${n.start} ${n.project}`); return { ok: true, id: Number(id) };
 });
 on('PUT', '/api/bookings/:id', 'staff', (req, b, res, id) => {
-  const old = q1('SELECT * FROM bookings WHERE id=?', id); if (!old || old.status === 'cancelled') bad('预约不存在', 404);
+  const old = q1('SELECT * FROM bookings WHERE id=?', id); if (!old || old.status === 'cancelled' || old.status === 'rescheduled') bad('预约不存在', 404);
+  if (old.status === 'noshow') bad('该预约已标记为顾客未到，请先撤销');
   const n = bookingInput(b, old);
   if (old.status === 'scheduled') checkConflicts(n, id, b.force);
   run(`UPDATE bookings SET type=?,project=?,resource_id=?,doctor_id=?,surgeon_id=?,patient=?,date=?,start=?,dur=?,note=?,updated_by=?,updated_at=? WHERE id=?`,
@@ -258,19 +284,141 @@ on('PUT', '/api/bookings/:id', 'staff', (req, b, res, id) => {
 on('POST', '/api/bookings/:id/cancel', 'staff', (req, b, res, id) => {
   const old = q1('SELECT * FROM bookings WHERE id=?', id); if (!old) bad('预约不存在', 404);
   if (old.status === 'in_progress') bad('该预约正在进行中，请先在手术间/仪器处结束使用');
+  if (!['scheduled', 'noshow'].includes(old.status)) bad('该预约已完成或已改期，不能取消');
   run("UPDATE bookings SET status='cancelled', updated_by=?, updated_at=? WHERE id=?", req.user.id, Date.now(), id);
   audit(req, '取消预约', `#${id}`, `${old.date} ${old.start} ${old.project}`); return { ok: true };
+});
+// 顾客未到：释放时段，计入爽约统计；可恢复
+on('POST', '/api/bookings/:id/noshow', 'staff', (req, b, res, id) => {
+  const old = q1('SELECT * FROM bookings WHERE id=?', id); if (!old) bad('预约不存在', 404);
+  if (old.status !== 'scheduled') bad('只有未开始的预约可以标记为未到');
+  run("UPDATE bookings SET status='noshow', updated_by=?, updated_at=? WHERE id=?", req.user.id, Date.now(), id);
+  audit(req, '标记顾客未到', `#${id}`, `${old.date} ${old.start} ${old.project}`); return { ok: true };
+});
+on('POST', '/api/bookings/:id/restore', 'staff', (req, b, res, id) => {
+  const old = q1('SELECT * FROM bookings WHERE id=?', id); if (!old) bad('预约不存在', 404);
+  if (old.status !== 'noshow') bad('该预约不是“未到”状态');
+  checkConflicts(old, id, true);
+  run("UPDATE bookings SET status='scheduled', updated_by=?, updated_at=? WHERE id=?", req.user.id, Date.now(), id);
+  audit(req, '撤销未到', `#${id}`); return { ok: true };
+});
+// 改期：原预约标记“已改期”（计入统计），按新日期时间生成一条新预约
+on('POST', '/api/bookings/:id/reschedule', 'staff', (req, b, res, id) => {
+  const old = q1('SELECT * FROM bookings WHERE id=?', id); if (!old) bad('预约不存在', 404);
+  if (!['scheduled', 'noshow'].includes(old.status)) bad('只有未开始或未到的预约可以改期');
+  const n = bookingInput({ ...old, patient: null, resource_id: b.resource_id ?? old.resource_id, date: b.date, start: b.start, dur: b.dur ?? old.dur }, old);
+  if (n.date === old.date && n.start === old.start && n.resource_id === old.resource_id) bad('请选择新的日期或时间');
+  checkConflicts(n, id, b.force);
+  const now = Date.now();
+  db.exec('BEGIN');
+  let nid;
+  try {
+    nid = Number(run(`INSERT INTO bookings(type,project,resource_id,doctor_id,surgeon_id,patient,date,start,dur,note,is_demo,created_by,updated_by,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, n.type, n.project, n.resource_id, n.doctor_id, n.surgeon_id, n.patient, n.date, n.start, n.dur, n.note,
+      old.is_demo, req.user.id, req.user.id, now, now).lastInsertRowid);
+    run("UPDATE bookings SET status='rescheduled', moved_to=?, updated_by=?, updated_at=? WHERE id=?", nid, req.user.id, now, id);
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  audit(req, '预约改期', `#${id} → #${nid}`, `${old.date} ${old.start} → ${n.date} ${n.start} ${n.project}`); return { ok: true, id: nid };
 });
 on('GET', '/api/bookings/:id/patient', 'staff', (req, b, res, id) => {
   const x = q1('SELECT patient FROM bookings WHERE id=?', id); if (!x) bad('预约不存在', 404);
   audit(req, '查看顾客信息', `#${id}`); return { patient: x.patient };
 });
 
+// ---------- 统计 ----------
+const nowMinSrv = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+function rangeDays(from, to) {
+  const re = /^\d{4}-\d{2}-\d{2}$/;
+  if (!re.test(from || '') || !re.test(to || '') || from > to) bad('日期范围不正确');
+  const days = Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 864e5) + 1;
+  if (days > 366) bad('统计范围最多一年');
+  return days;
+}
+const useMin = x => Math.max(0, Math.round((x.end - x.start) / 60e3));
+const sum = (a, f) => a.reduce((s, x) => s + f(x), 0);
+function stats(from, to) {
+  const days = rangeDays(from, to), t = today(), nm = nowMinSrv(), openH = +getSetting('open_hours', '10') || 10;
+  const bks = q('SELECT * FROM bookings WHERE date BETWEEN ? AND ?', from, to);
+  const use = q('SELECT * FROM usage WHERE date BETWEEN ? AND ?', from, to);
+  const valid = b => b.status !== 'cancelled' && b.status !== 'rescheduled';
+  const cnt = st => bks.filter(b => b.status === st).length;
+  const done = cnt('done'), noshow = cnt('noshow');
+  const summary = {
+    days, open_hours: openH, booked: bks.filter(valid).length, done, noshow, rescheduled: cnt('rescheduled'), cancelled: cnt('cancelled'),
+    pending: bks.filter(b => b.status === 'scheduled' && (b.date < t || (b.date === t && toMin(b.start) + b.dur < nm))).length,
+    uses: use.length, minutes: sum(use, useMin), auto: use.filter(x => x.auto).length, noshow_rate: done + noshow ? noshow / (done + noshow) : 0,
+  };
+  const resources = q('SELECT id,kind,name,active FROM resources ORDER BY kind DESC,sort,id').map(r => {
+    const us = use.filter(x => x.resource_id === r.id), m = sum(us, useMin);
+    return { id: r.id, kind: r.kind, name: r.name, active: r.active, uses: us.length, minutes: m, util: m / (days * openH * 60),
+      booked: bks.filter(b => b.resource_id === r.id && valid(b)).length };
+  }).filter(r => r.active || r.uses);
+  const doctors = q('SELECT id,name,title,active FROM doctors ORDER BY sort,id').map(d => {
+    const us = use.filter(x => x.surgeon_id === d.id);
+    return { id: d.id, name: d.name, title: d.title, active: d.active, ops: us.length, minutes: sum(us, useMin),
+      main: bks.filter(b => b.doctor_id === d.id && valid(b)).length, noshow: bks.filter(b => b.doctor_id === d.id && b.status === 'noshow').length };
+  }).filter(d => d.active || d.ops || d.main);
+  const kindOf = Object.fromEntries(q('SELECT id,kind FROM resources').map(r => [r.id, r.kind]));
+  const pm = new Map();
+  use.forEach(x => { const k = x.project || '（未填）'; const o = pm.get(k) || { project: k, kind: kindOf[x.resource_id], count: 0, minutes: 0 }; o.count++; o.minutes += useMin(x); pm.set(k, o); });
+  const projects = [...pm.values()].sort((a, b) => b.count - a.count || b.minutes - a.minutes);
+  const daily = [];
+  for (let d = from; d <= to; d = addDays(d, 1)) {
+    const us = use.filter(x => x.date === d);
+    daily.push({ date: d, uses: us.length, minutes: sum(us, useMin), noshow: bks.filter(b => b.date === d && b.status === 'noshow').length });
+  }
+  return { from, to, summary, resources, doctors, projects, daily };
+}
+on('GET', '/api/stats', 'viewer', req => stats(req.query.get('from'), req.query.get('to')));
+const ST_CN = { scheduled: '已预约', in_progress: '进行中', done: '已完成', cancelled: '已取消', noshow: '顾客未到', rescheduled: '已改期' };
+on('GET', '/api/stats.xlsx', 'viewer', (req, b, res) => {
+  const from = req.query.get('from'), to = req.query.get('to'), s = stats(from, to), u = req.user, m = maskOn(u);
+  const docN = Object.fromEntries(q('SELECT id,name FROM doctors').map(d => [d.id, d.name]));
+  const resN = Object.fromEntries(q('SELECT id,name FROM resources').map(r => [r.id, r.name]));
+  const pct = x => Math.round(x * 1000) / 10, hrs = x => Math.round(x / 6) / 10;
+  const tm = ms => { const d = new Date(ms); return `${ymd(d)} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  const S0 = s.summary;
+  const sheets = [
+    { name: '汇总', widths: [22, 16], rows: [['项目', '数值'], ['统计范围', `${from} 至 ${to}`], ['天数', S0.days], ['有效预约（不含取消/改期）', S0.booked],
+      ['已完成', S0.done], ['顾客未到', S0.noshow], ['爽约率 %', pct(S0.noshow_rate)], ['改期', S0.rescheduled], ['取消', S0.cancelled],
+      ['已过时间未处理', S0.pending], ['实际使用次数', S0.uses], ['实际使用小时', hrs(S0.minutes)], ['其中自动结束（忘记点结束）', S0.auto], ['每日开放时长（小时，计算利用率用）', S0.open_hours]] },
+    { name: '手术间与仪器', widths: [16, 10, 10, 12, 12, 12], rows: [['名称', '类型', '预约数', '使用次数', '使用小时', '利用率 %'],
+      ...s.resources.map(r => [r.name, r.kind === 'room' ? '手术间' : '光电仪器', r.booked, r.uses, hrs(r.minutes), pct(r.util)])] },
+    { name: '医生', widths: [12, 12, 14, 14, 12, 10], rows: [['医生', '职称', '主刀/操作台数', '主刀/操作小时', '主诊预约数', '未到'],
+      ...s.doctors.map(d => [d.name, d.title, d.ops, hrs(d.minutes), d.main, d.noshow])] },
+    { name: '项目排行', widths: [6, 18, 10, 10, 12], rows: [['排名', '项目', '类型', '次数', '小时'],
+      ...s.projects.map((p, i) => [i + 1, p.project, p.kind === 'device' ? '光电' : '手术', p.count, hrs(p.minutes)])] },
+    { name: '每日', widths: [12, 10, 10, 10], rows: [['日期', '使用次数', '使用小时', '未到'], ...s.daily.map(d => [d.date, d.uses, hrs(d.minutes), d.noshow])] },
+    { name: '使用记录', widths: [12, 14, 16, 10, 18, 18, 8, 10], rows: [['日期', '手术间/仪器', '项目', '医生', '开始', '结束', '分钟', '备注'],
+      ...q('SELECT * FROM usage WHERE date BETWEEN ? AND ? ORDER BY start', from, to).map(x => [x.date, resN[x.resource_id] || '', x.project, docN[x.surgeon_id] || '', tm(x.start), tm(x.end), useMin(x), x.auto ? '自动结束' : ''])] },
+    { name: '预约明细', widths: [12, 7, 7, 6, 16, 14, 10, 10, 10, 10, 24], rows: [['日期', '开始', '分钟', '类型', '项目', '手术间/仪器', '主诊', '手术/操作', '顾客', '状态', '备注'],
+      ...q('SELECT * FROM bookings WHERE date BETWEEN ? AND ? ORDER BY date,start', from, to).map(x => [x.date, x.start, x.dur, x.type === 's' ? '手术' : '光电', x.project,
+        resN[x.resource_id] || '', docN[x.doctor_id] || '', docN[x.surgeon_id] || '', m ? mask(x.patient) : x.patient, ST_CN[x.status] || x.status, x.note])] },
+  ];
+  const buf = xlsx(sheets);
+  audit(req, '导出统计', `${from} 至 ${to}`);
+  res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Cache-Control': 'no-store',
+    'Content-Disposition': `attachment; filename="stats.xlsx"; filename*=UTF-8''${encodeURIComponent(`排班统计_${from}_${to}.xlsx`)}` });
+  res.end(buf);
+});
+// 打印排班表：工作人员打印时显示顾客全名（记录日志），只读账号仍脱敏
+on('GET', '/api/print', 'viewer', req => {
+  const date = req.query.get('date') || '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) bad('日期格式不正确');
+  const full = ROLE[req.user.role] >= ROLE.staff;
+  const rows = q("SELECT * FROM bookings WHERE date=? AND status IN ('scheduled','in_progress','done') ORDER BY start", date)
+    .map(b => ({ ...bookingOut(b, req.user), patient: full ? b.patient : mask(b.patient) }));
+  if (full) audit(req, '打印排班表', date, `${rows.length} 条`);
+  return { date, rows };
+});
+
 // ---------- 管理员 ----------
 on('GET', '/api/admin/overview', 'admin', () => ({
   users: q('SELECT id,username,name,role,active,must_change,created_at FROM users ORDER BY id'),
   resources: q('SELECT id,kind,name,sub,icon,status,sort FROM resources WHERE active=1 ORDER BY kind,sort,id'),
-  settings: { clinic_name: getSetting('clinic_name'), mask_patients: getSetting('mask_patients', '1') === '1', public_view: publicView(), retention_days: +getSetting('retention_days', '180') },
+  settings: { clinic_name: getSetting('clinic_name'), mask_patients: getSetting('mask_patients', '1') === '1', public_view: publicView(), retention_days: +getSetting('retention_days', '180'),
+    open_hours: +getSetting('open_hours', '10'), kiosk_key: getSetting('kiosk_key', '') },
   demo: q1('SELECT (SELECT COUNT(*) FROM bookings WHERE is_demo=1)+(SELECT COUNT(*) FROM doctors WHERE is_demo=1 AND active=1) c').c,
   backups: listBackups().slice(0, 5),
 }));
@@ -360,11 +508,17 @@ on('PUT', '/api/admin/settings', 'admin', req => {
   if (b.clinic_name != null) setSetting('clinic_name', str(b.clinic_name, 30, '机构名称', true));
   if (b.mask_patients != null) setSetting('mask_patients', b.mask_patients ? '1' : '0');
   if (b.public_view != null) setSetting('public_view', b.public_view ? '1' : '0');
+  if (b.open_hours != null) { const n = Number(b.open_hours); if (!(n >= 1 && n <= 24)) bad('每日开放时长需在 1–24 小时之间'); setSetting('open_hours', n); }
   if (b.retention_days != null) { const n = int(b.retention_days); if (n == null || n < 0 || n > 3650) bad('保留天数需在 0–3650 之间'); setSetting('retention_days', n); }
   audit(req, '修改系统设置', null, b); return { ok: true };
 });
+on('POST', '/api/admin/kiosk', 'admin', req => {
+  const on = !!req.body.on, key = on ? crypto.randomBytes(18).toString('base64url') : '';
+  setSetting('kiosk_key', key); audit(req, on ? '生成大屏链接' : '关闭大屏链接'); return { ok: true, kiosk_key: key };
+});
 on('POST', '/api/admin/clear-demo', 'admin', req => {
   run("DELETE FROM bookings WHERE is_demo=1 AND status!='in_progress'");
+  run('DELETE FROM usage WHERE is_demo=1');
   run('UPDATE doctors SET active=0 WHERE is_demo=1');
   audit(req, '清除示例数据'); return { ok: true };
 });
@@ -391,6 +545,14 @@ function maintenance() {
       if (n) { audit({ ip: 'system' }, '自动匿名化', null, `${n} 条 ${cut} 之前的预约`); }
     }
     run('DELETE FROM sessions WHERE expires_at<?', Date.now());
+    // 隔天还没点“结束使用”的手术间/仪器：按预估时长自动结束，并记日志
+    const now = Date.now(), t = today();
+    q("SELECT * FROM resources WHERE status='busy'").forEach(r => {
+      if (!r.use_since || ymd(new Date(r.use_since)) >= t || now - r.use_since < 4 * 3600e3) return;
+      const dur = (r.use_booking_id && q1('SELECT dur FROM bookings WHERE id=?', r.use_booking_id)?.dur) || 120;
+      endUse(r, Math.min(now, r.use_since + dur * 60e3), null, 1);
+      audit({ ip: 'system' }, '自动结束使用', r.name, `${r.use_project}（前一天未点结束，按预估 ${dur} 分钟记录）`);
+    });
     const last = getSetting('last_backup_day', '');
     if (last !== today()) { backup('auto'); setSetting('last_backup_day', today()); }
   } catch (e) { console.error('[maintenance]', e); }
@@ -463,7 +625,8 @@ const server = http.createServer(async (req, res) => {
         if (ROLE[req.user.role] < ROLE[route.role]) bad(route.role === 'admin' ? '仅管理员可操作' : '当前账号只能查看，不能修改', 403);
       }
     }
-    sendJson(res, 200, await route.fn(req, req.body, res, m[1] ? Number(m[1]) : undefined) ?? { ok: true });
+    const out = await route.fn(req, req.body, res, m[1] ? Number(m[1]) : undefined);
+    if (!res.headersSent) sendJson(res, 200, out ?? { ok: true });
   } catch (e) {
     if (e instanceof HttpErr) return sendJson(res, e.code, { error: e.message, ...(e.extra || {}) });
     console.error(e); sendJson(res, 500, { error: '服务器内部错误' });

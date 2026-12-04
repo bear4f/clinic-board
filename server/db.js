@@ -55,6 +55,12 @@ const MIGRATIONS = [
    CREATE INDEX bookings_date ON bookings(date);
    CREATE TABLE audit(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, user_id INTEGER, username TEXT, action TEXT NOT NULL, target TEXT, detail TEXT, ip TEXT);
    CREATE INDEX audit_ts ON audit(ts);`,
+  // v2：实际使用记录（每次“开始→结束”一条，用于统计）；预约改期去向
+  `CREATE TABLE usage(
+     id INTEGER PRIMARY KEY, resource_id INTEGER NOT NULL, project TEXT NOT NULL, surgeon_id INTEGER, booking_id INTEGER,
+     date TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, auto INTEGER NOT NULL DEFAULT 0, by_user INTEGER, is_demo INTEGER NOT NULL DEFAULT 0);
+   CREATE INDEX usage_date ON usage(date);
+   ALTER TABLE bookings ADD COLUMN moved_to INTEGER;`,
 ];
 
 export function openDb() {
@@ -69,7 +75,7 @@ export function openDb() {
     db.exec(`PRAGMA user_version=${v + 1}`);
     db.exec('COMMIT');
   }
-  if (fresh) seed(db);
+  if (fresh) { seed(db); if (process.env.SEED_DEMO === '1') seedHistory(db); }
   ensureAdmin(db);
   return db;
 }
@@ -117,4 +123,35 @@ function seed(db) {
    ['l', '皮秒祛斑', 9, 5, 5, '孙女士', t0, '16:30', 30, ''], ['s', '鼻综合', 2, 3, 3, '钱女士', t1, '09:00', 180, ''],
    ['l', '光子嫩肤', 10, 5, 5, '冯女士', t1, '11:00', 45, '']]
     .forEach(x => b.run(...x, now, now));
+}
+
+// 示例历史：过去 20 天的完成记录，让“统计”页一安装就有内容（is_demo=1，可一键清除）
+function seedHistory(db) {
+  const t0 = today();
+  const b = db.prepare(`INSERT INTO bookings(type,project,resource_id,doctor_id,surgeon_id,patient,date,start,dur,note,status,actual_start,actual_end,is_demo,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?,'',?,?,?,1,?,?)`);
+  const u = db.prepare('INSERT INTO usage(resource_id,project,surgeon_id,booking_id,date,start,end,is_demo) VALUES(?,?,?,?,?,?,?,1)');
+  const S = [['双眼皮全切', 90], ['隆鼻', 120], ['鼻综合', 180], ['吸脂', 150], ['眼袋', 90], ['开眼角', 60], ['脂肪填充', 120], ['面部提升', 180]];
+  const L = [['超声炮 全面部', 60], ['热玛吉 全面部', 90], ['皮秒祛斑', 30], ['光子嫩肤', 45], ['黄金微针', 60], ['热玛吉 眼周', 45]];
+  const fam = '周林吴郑许赵孙钱冯陈褚卫蒋沈韩杨朱秦尤何吕施张孔曹严华金魏陶姜';
+  let seq = 7;
+  const rnd = () => { seq = (seq * 16807) % 2147483647; return seq / 2147483647; };
+  for (let k = 20; k >= 1; k--) {
+    const date = addDays(t0, -k), [y, m, d] = date.split('-').map(Number);
+    if (new Date(y, m - 1, d).getDay() === 1) continue; // 周一休息
+    const plan = [];
+    for (let room = 1; room <= 5; room++) { let t = 8 * 60 + 30 + Math.floor(rnd() * 4) * 15; const n = 1 + Math.floor(rnd() * 3);
+      for (let i = 0; i < n; i++) { const [p, dur] = S[Math.floor(rnd() * S.length)], doc = 1 + Math.floor(rnd() * 3); plan.push(['s', p, room, doc, t, dur]); t += dur + 30 + Math.floor(rnd() * 4) * 15; } }
+    for (let dev = 7; dev <= 11; dev++) { let t = 9 * 60 + Math.floor(rnd() * 4) * 30; const n = 1 + Math.floor(rnd() * 4);
+      for (let i = 0; i < n; i++) { const [p, dur] = L[Math.floor(rnd() * L.length)], doc = 4 + Math.floor(rnd() * 2); plan.push(['l', p, dev, doc, t, dur]); t += dur + 15 + Math.floor(rnd() * 6) * 15; } }
+    for (const [type, p, res, doc, st, dur] of plan) {
+      if (st + dur > 20 * 60) continue;
+      const r = rnd(), status = r < 0.07 ? 'noshow' : r < 0.1 ? 'cancelled' : 'done';
+      const start = new Date(y, m - 1, d, 0, st).getTime(), real = Math.round(dur * (0.8 + rnd() * 0.45)), end = start + real * 60e3;
+      const name = fam[Math.floor(rnd() * fam.length)] + (rnd() < 0.85 ? '女士' : '先生');
+      const id = b.run(type, p, res, doc, doc, name, date, `${pad(Math.floor(st / 60))}:${pad(st % 60)}`, dur, status,
+        status === 'done' ? start : null, status === 'done' ? end : null, start, start).lastInsertRowid;
+      if (status === 'done') u.run(res, p, doc, id, date, start, end);
+    }
+  }
 }
