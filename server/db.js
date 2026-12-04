@@ -26,8 +26,8 @@ export function verifyPw(pw, stored) {
   } catch { return false; }
 }
 // 生成易读随机密码（去掉易混淆字符）
-export function randomPw(len = 12) {
-  const cs = 'ABCDEFGHJKMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+export function randomPw(len = 8) {
+  const cs = 'abcdefghijkmnpqrstuvwxyz23456789';
   return Array.from(crypto.randomBytes(len), b => cs[b % cs.length]).join('');
 }
 

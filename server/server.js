@@ -78,12 +78,15 @@ function loginFailed(ip) {
 }
 
 // ---------- 数据组装 ----------
-const ROLE = { viewer: 0, staff: 1, admin: 2 };
-const maskOn = u => u.role === 'viewer' || getSetting('mask_patients', '1') === '1';
+const ROLE = { guest: -1, viewer: 0, staff: 1, admin: 2 };
+const GUEST = { id: 0, username: 'guest', name: '访客', role: 'guest' };
+const publicView = () => getSetting('public_view', '1') === '1';
+const maskOn = u => u.role === 'viewer' || u.role === 'guest' || getSetting('mask_patients', '1') === '1';
+const hide = u => u.role === 'guest'; // 访客：不返回任何顾客信息和备注
 function bookingOut(b, u) {
   const m = maskOn(u);
   return { id: b.id, type: b.type, project: b.project, resource_id: b.resource_id, doctor_id: b.doctor_id, surgeon_id: b.surgeon_id,
-    patient: m ? mask(b.patient) : b.patient, masked: m && !!b.patient, date: b.date, start: b.start, dur: b.dur, note: b.note,
+    patient: hide(u) ? '' : m ? mask(b.patient) : b.patient, masked: m && !!b.patient && !hide(u), date: b.date, start: b.start, dur: b.dur, note: hide(u) ? '' : b.note,
     status: b.status, actual_start: b.actual_start, actual_end: b.actual_end, is_demo: !!b.is_demo };
 }
 function state(req, date) {
@@ -93,14 +96,14 @@ function state(req, date) {
   const resources = q('SELECT * FROM resources WHERE active=1 ORDER BY kind,sort,id').map(r => ({
     id: r.id, kind: r.kind, name: r.name, sub: r.sub, icon: r.icon, status: r.status,
     use: r.status === 'busy' ? { project: r.use_project, surgeon_id: r.use_surgeon_id, booking_id: r.use_booking_id,
-      patient: m ? mask(r.use_patient) : (r.use_patient || ''), note: r.use_note || '', since: r.use_since } : null }));
+      patient: hide(u) ? '' : m ? mask(r.use_patient) : (r.use_patient || ''), note: hide(u) ? '' : (r.use_note || ''), since: r.use_since } : null }));
   const live = q('SELECT * FROM bookings WHERE status!=? AND date IN (?,?) ORDER BY start', 'cancelled', date, t);
   const marks = Object.fromEntries(q(`SELECT date,COUNT(*) c FROM bookings WHERE status!='cancelled' AND date BETWEEN ? AND ? GROUP BY date`,
     t, addDays(t, 20)).map(r => [r.date, r.c]));
   return {
     version: VERSION, today: t, date, now: Date.now(),
     me: { id: u.id, username: u.username, name: u.name, role: u.role },
-    settings: { clinic_name: getSetting('clinic_name', '手术室与光电排班'), mask: m },
+    settings: { clinic_name: getSetting('clinic_name', '手术室与光电排班'), mask: m, public_view: publicView() },
     resources,
     doctors: q('SELECT id,name,title,active FROM doctors ORDER BY sort,id'),
     options: { s: q("SELECT id,label FROM options WHERE kind='s' ORDER BY sort,id"), l: q("SELECT id,label FROM options WHERE kind='l' ORDER BY sort,id") },
@@ -183,12 +186,18 @@ on('POST', '/api/me/password', 'any', req => {
   const b = req.body, u = q1('SELECT * FROM users WHERE id=?', req.user.id);
   if (!verifyPw(b.old || '', u.pass_hash)) bad('原密码不正确');
   const pw = String(b.new || '');
-  if (pw.length < 8 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw)) bad('新密码至少 8 位，并同时包含字母和数字');
+  if (pw.length < 6) bad('新密码至少 6 位');
   run('UPDATE users SET pass_hash=?, must_change=0 WHERE id=?', hashPw(pw), u.id);
   run('DELETE FROM sessions WHERE user_id=? AND token_hash!=?', u.id, req.user.token_hash);
   audit(req, '修改密码'); return { ok: true };
 });
-on('GET', '/api/state', 'viewer', req => state(req, req.query.get('date')));
+// 查看看板：已登录用户，或在允许公开查看时以访客身份（不含顾客信息）
+on('GET', '/api/state', null, req => {
+  req.user = loadUser(req);
+  if (req.user?.must_change) bad('请先修改初始密码', 403, { must_change: true });
+  if (!req.user) { if (!publicView()) bad('请先登录', 401); req.user = GUEST; }
+  return state(req, req.query.get('date'));
+});
 
 // 手术间 / 仪器：开始、修改、结束
 on('POST', '/api/resources/:id/start', 'staff', (req, b, res, id) => {
@@ -260,7 +269,7 @@ on('GET', '/api/bookings/:id/patient', 'staff', (req, b, res, id) => {
 on('GET', '/api/admin/overview', 'admin', () => ({
   users: q('SELECT id,username,name,role,active,must_change,created_at FROM users ORDER BY id'),
   resources: q('SELECT id,kind,name,sub,icon,status,sort FROM resources WHERE active=1 ORDER BY kind,sort,id'),
-  settings: { clinic_name: getSetting('clinic_name'), mask_patients: getSetting('mask_patients', '1') === '1', retention_days: +getSetting('retention_days', '180') },
+  settings: { clinic_name: getSetting('clinic_name'), mask_patients: getSetting('mask_patients', '1') === '1', public_view: publicView(), retention_days: +getSetting('retention_days', '180') },
   demo: q1('SELECT (SELECT COUNT(*) FROM bookings WHERE is_demo=1)+(SELECT COUNT(*) FROM doctors WHERE is_demo=1 AND active=1) c').c,
   backups: listBackups().slice(0, 5),
 }));
@@ -339,6 +348,7 @@ on('PUT', '/api/admin/settings', 'admin', req => {
   const b = req.body;
   if (b.clinic_name != null) setSetting('clinic_name', str(b.clinic_name, 30, '机构名称', true));
   if (b.mask_patients != null) setSetting('mask_patients', b.mask_patients ? '1' : '0');
+  if (b.public_view != null) setSetting('public_view', b.public_view ? '1' : '0');
   if (b.retention_days != null) { const n = int(b.retention_days); if (n == null || n < 0 || n > 3650) bad('保留天数需在 0–3650 之间'); setSetting('retention_days', n); }
   audit(req, '修改系统设置', null, b); return { ok: true };
 });

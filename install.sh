@@ -53,7 +53,7 @@ cd "$DIR"
 FIRST=0
 if [ ! -f .env ]; then
   FIRST=1
-  PW="$(LC_ALL=C tr -dc 'A-HJ-NP-Za-km-z2-9' </dev/urandom 2>/dev/null | head -c 14 || true)"
+  PW="$(LC_ALL=C tr -dc 'a-km-z2-9' </dev/urandom 2>/dev/null | head -c 8 || true)"
   if [ -n "$DOMAIN" ]; then PROF=https; BIND=127.0.0.1; TP=1; CS=1; else PROF=; BIND=0.0.0.0; TP=0; CS=0; fi
   cat > .env <<EOF
 ADMIN_USER=admin

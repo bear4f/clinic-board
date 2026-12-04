@@ -20,16 +20,17 @@
     <label for="lPass">密码</label><input id="lPass" name="password" type="password" autocomplete="current-password" required>
     <p class="err" id="lErr"></p>
     <button class="btn p wide">登录</button>
+    <button type="button" class="btn wide" id="lBack" hidden>不登录，直接查看</button>
   </form>
 </section>
 <!-- 首次登录改密 -->
 <section class="auth" id="pwPage" hidden>
   <form class="card" id="pwForm">
     <h1>请修改初始密码</h1>
-    <p class="muted">为保护顾客隐私，首次登录必须设置自己的密码：至少 8 位，包含字母和数字。</p>
+    <p class="muted">首次登录请设置自己的密码（至少 6 位）。</p>
     <label for="pOld">当前密码</label><input id="pOld" type="password" autocomplete="current-password" required>
-    <label for="pNew">新密码</label><input id="pNew" type="password" autocomplete="new-password" minlength="8" required>
-    <label for="pNew2">再次输入</label><input id="pNew2" type="password" autocomplete="new-password" minlength="8" required>
+    <label for="pNew">新密码</label><input id="pNew" type="password" autocomplete="new-password" minlength="6" required>
+    <label for="pNew2">再次输入</label><input id="pNew2" type="password" autocomplete="new-password" minlength="6" required>
     <p class="err" id="pErr"></p>
     <button class="btn p wide">保存并进入</button>
   </form>
