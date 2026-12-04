@@ -93,6 +93,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
 function nextFor(id) {
   return S.todays.filter(b => b.resource_id === id && b.status === 'scheduled' && toMin(b.start) + b.dur > nowMin()).sort((a, b) => toMin(a.start) - toMin(b.start))[0];
 }
+function dayTitle() { const d = new Date(date + 'T00:00:00'); return `${d.getMonth() + 1}月${d.getDate()}日 周${WK[d.getDay()]}${date === S.today ? ' · 今天' : ''}`; }
 function dayStrip() {
   const base = new Date(S.today + 'T00:00:00'), days = [...Array(14)].map((_, i) => { const d = new Date(base); d.setDate(d.getDate() + i); return d; });
   const btns = days.map((d, i) => { const k = ymd(d);
@@ -101,23 +102,34 @@ function dayStrip() {
 }
 
 // ---------- 手术室 / 仪器 ----------
+const roomNo = name => { const m = String(name).match(/\d+/); return m ? m[0].padStart(2, '0') : ''; };
+// 已用时长：大号数字 + 小号单位
+function used(t) { const m = Math.max(0, Math.round((Date.now() - t) / 60000)); return m < 60 ? `<b>${m}</b>分` : `<b>${Math.floor(m / 60)}</b>时<b>${pad(m % 60)}</b>分`; }
+function pageHead(title, sub, right) { return `<div class="ph"><div class="ph-t"><h1>${title}</h1>${sub ? `<p>${sub}</p>` : ''}</div>${right || ''}</div>`; }
 function board(kind) {
   const list = S.resources.filter(r => r.kind === kind), c = { idle: 0, busy: 0, off: 0 };
   list.forEach(r => c[r.status]++);
-  const docLabel = kind === 'room' ? '主刀' : '操作';
+  const room = kind === 'room', docLabel = room ? '主刀' : '操作', busyWord = room ? '手术中' : '治疗中';
   const tiles = list.map(r => {
-    const nx = nextFor(r.id), u = r.use;
-    const body = r.status === 'busy'
-      ? `<span class="lamp">使用中 · ${elapsed(u.since)}</span><span class="proj">${esc(u.project)}</span>
-         <span class="who"><span>${docLabel}</span><b>${esc(docName(u.surgeon_id))}</b>${u.patient ? `<span>顾客</span>${esc(u.patient)}` : ''}</span>`
-      : `<span class="lamp">${ST[r.status]}</span>`;
+    const nx = nextFor(r.id), u = r.use, no = roomNo(r.name), busy = r.status === 'busy';
+    const plate = busy ? `<span>${busyWord}</span><em>已用 ${used(u.since)}</em>` : r.status === 'off' ? '<span>停用 · 维护</span>' : '<span>空闲</span>';
+    const body = busy ? `<strong>${esc(u.project)}</strong><span>${docLabel} <b>${esc(docName(u.surgeon_id))}</b>${u.patient ? ` · ${esc(u.patient)}` : ''}</span>` : '';
+    // 该房间/仪器今日排程小时间轴（08:00–20:00，有更早/更晚的自动延长）
+    const mine = S.todays.filter(b => b.resource_id === r.id);
+    let lo = 8 * 60, hi = 20 * 60;
+    mine.forEach(b => { lo = Math.min(lo, Math.floor(toMin(b.start) / 60) * 60); hi = Math.max(hi, Math.ceil((toMin(b.start) + b.dur) / 60) * 60); });
+    const sp = hi - lo, nm = nowMin();
+    const bar = `<span class="tl mini">${mine.map(b => `<span class="blk ${b.type}${b.status === 'done' ? ' done' : ''}${b.status === 'in_progress' ? ' prog' : ''}" data-x="${(toMin(b.start) - lo) / sp * 100}" data-w="${b.dur / sp * 100}"></span>`).join('')}${nm > lo && nm < hi ? `<span class="nowl" data-x="${(nm - lo) / sp * 100}"></span>` : ''}</span>
+      <span class="axis"><span>${fromMin(lo)}</span><span>今日 ${mine.length} 个预约</span><span>${fromMin(hi)}</span></span>`;
     return `<button class="tile ${r.status}" data-res="${r.id}" aria-label="${esc(r.name)} ${ST[r.status]}">
-      <span class="ico">${ICON[r.icon] || ICON.l}</span><h3>${esc(r.name)}</h3><span class="sub">${esc(r.sub)}</span>${body}
-      <span class="nx">${nx ? `下一台 ${esc(nx.start)} ${esc(nx.project)} · ${esc(docName(nx.surgeon_id))}` : '今日无后续预约'}</span></button>`;
+      <span class="t-top"><span class="no${no ? '' : ' ic'}">${no || ICON[r.icon] || ICON.l}</span><span class="t-name"><b>${esc(r.name)}</b><small>${esc(r.sub)}</small></span></span>
+      <span class="plate">${plate}</span><span class="t-body">${body}<span class="t-sched">${bar}</span></span>
+      <span class="t-next">${nx ? `<i>下一台</i><time>${esc(nx.start)}</time>${esc(nx.project)} · ${esc(docName(nx.surgeon_id))}` : '<i>今日无后续预约</i>'}</span></button>`;
   }).join('');
-  return `<div class="sum"><div class="f"><b>${c.idle}</b><span>空闲</span></div><div class="u"><b>${c.busy}</b><span>使用中</span></div><div><b>${c.off}</b><span>停用</span></div></div>
-  <p class="hint">${canEdit() ? '点击卡片：空闲的可开始使用，使用中的可修改当前手术或结束。' : isGuest() ? '访客模式：仅可查看，不显示顾客信息。登录后可操作。' : '当前账号为只读。'}</p>
-  <div class="grid">${tiles || `<p class="empty">还没有${kind === 'room' ? '手术间' : '仪器'}${isAdmin() ? '，到“管理”里添加' : ''}</p>`}</div>`;
+  const stat = `<div class="stat"><div class="u"><b>${c.busy}</b><span>${busyWord}</span></div><div class="f"><b>${c.idle}</b><span>空闲</span></div><div><b>${c.off}</b><span>停用</span></div></div>`;
+  const hint = canEdit() ? `点空闲的开始使用；点使用中的可修改当前${room ? '手术' : '项目'}或结束。` : isGuest() ? '访客模式：仅可查看，不显示顾客信息。' : '当前账号为只读。';
+  return pageHead(room ? '手术室' : '光电仪器', hint, stat) +
+    `<div class="grid">${tiles || `<p class="empty">还没有${room ? '手术间' : '仪器'}${isAdmin() ? '，到“管理”里添加' : ''}</p>`}</div>`;
 }
 function useSheet(id) {
   const r = S.resources.find(x => x.id === id); if (!r) return;
@@ -222,9 +234,9 @@ function bookings() {
   }
   const n = list.length, mins = list.reduce((a, b) => a + b.dur, 0);
   const seg = (arr, key, cur) => `<div class="seg">${arr.map(([k, t]) => `<button data-${key}="${k}" aria-pressed="${cur === k}">${t}</button>`).join('')}</div>`;
-  return `<div class="bar">${dayStrip()}</div>
-  <div class="bar">${seg([['doc', '按医生'], ['res', '按手术间/仪器'], ['list', '列表']], 'bv', bview)}${seg([['all', '全部'], ['s', '手术'], ['l', '光电']], 'f', flt)}
-  <span class="hint g-sum">${date === S.today ? '今天' : esc(date)} 共 ${n} 个预约，预计 ${Math.round(mins / 6) / 10} 小时</span></div>
+  const sum = `<div class="stat"><div><b>${n}</b><span>${date === S.today ? '今日预约' : '当日预约'}</span></div><div><b>${Math.round(mins / 6) / 10}</b><span>预计小时</span></div></div>`;
+  return pageHead('预约排期', dayTitle(), sum) + `<div class="bar">${dayStrip()}</div>
+  <div class="bar">${seg([['doc', '按医生'], ['res', '按手术间/仪器'], ['list', '列表']], 'bv', bview)}${seg([['all', '全部'], ['s', '手术'], ['l', '光电']], 'f', flt)}</div>
   ${main}`;
 }
 function bookingSheet(b, preset) {
@@ -289,29 +301,29 @@ function doctors() {
     const ops = mine.filter(b => b.surgeon_id === d.id), mins = ops.reduce((a, b) => a + b.dur, 0);
     const next = isToday && mine.find(b => b.status === 'scheduled' && toMin(b.start) >= nm);
     let now;
-    if (using.length) now = `<div class="now on">正在 <b>${using.map(r => `${esc(r.name)} · ${esc(r.use.project)}`).join('；')}</b> · 已 ${elapsed(using[0].use.since)}</div>`;
+    if (using.length) now = `<div class="now on"><i>${using[0].kind === 'room' ? '手术中' : '治疗中'}</i>${using.map(r => `${esc(r.name)} · ${esc(r.use.project)}`).join('；')} <em>已用 ${used(using[0].use.since)}</em></div>`;
     else if (isToday) now = `<div class="now">当前空闲${next ? ` · 下一台 ${esc(next.start)} ${esc(next.project)}（${esc(resName(next.resource_id))}）` : mine.length ? ' · 今日安排已结束' : ' · 今日无安排'}</div>`;
     else now = `<div class="now">${mine.length ? `首台 ${esc(mine[0].start)} ${esc(mine[0].project)}` : '当日无安排'}</div>`;
     const blocks = ops.map(b => `<span class="blk ${b.type}${b.status === 'done' ? ' done' : ''}${b.status === 'in_progress' ? ' prog' : ''}" data-x="${(toMin(b.start) - lo) / span * 100}" data-w="${b.dur / span * 100}" title="${esc(b.start)} ${esc(b.project)}"></span>`).join('');
     const rows = mine.map(b => `<div class="drow" data-bk="${b.id}"><span class="t">${esc(b.start)}</span>
       <span class="d">${esc(b.project)} <span>· ${esc(resName(b.resource_id))} · ${b.surgeon_id === d.id ? (b.doctor_id === d.id ? '主诊+主刀' : '主刀') : '主诊'} · ${esc(b.patient || '—')}</span></span>${bkState(b) || `<span class="muted">${b.dur}分</span>`}</div>`).join('');
-    return { busy: using.length, n: mine.length, html: `<article class="doc"><header><h3>${esc(d.name)}<small>${esc(d.title)}</small></h3>
-      <span class="cnt">${isToday ? '今日' : esc(date.slice(5))} ${ops.length} 台 · ${Math.round(mins / 6) / 10} 小时</span></header>${now}
+    return { busy: using.length, n: mine.length, html: `<article class="doc${using.length ? ' on' : ''}"><header><span class="mono">${esc(d.name.slice(0, 1))}</span><h3>${esc(d.name)}<small>${esc(d.title)}</small></h3>
+      <span class="cnt"><b>${ops.length}</b>台 <b>${Math.round(mins / 6) / 10}</b>小时</span></header>${now}
       ${mine.length ? `<div class="tl">${blocks}${isToday && nm > lo && nm < hi ? `<span class="nowl" data-x="${(nm - lo) / span * 100}"></span>` : ''}</div>
       <div class="axis"><span>${fromMin(lo)}</span><span>${fromMin(lo + span / 2)}</span><span>${fromMin(hi)}</span></div>${rows}` : ''}</article>` };
   }); // 按管理里设置的顺序排列
-  return `<div class="bar">${dayStrip()}</div>
-  <p class="hint">每位医生${date === S.today ? '今日' : '当日'}的手术与光电安排。时间轴显示其主刀/操作的项目，红色为进行中。</p>
+  const busyN = cards.filter(c => c.busy).length;
+  return pageHead('医生', dayTitle() + ' · 时间轴为主刀/操作的项目，红色为进行中', isToday ? `<div class="stat"><div class="u"><b>${busyN}</b><span>手术中</span></div><div><b>${cards.length - busyN}</b><span>未在手术</span></div></div>` : '') + `<div class="bar">${dayStrip()}</div>
   <div class="docs">${cards.map(c => c.html).join('') || `<p class="empty">还没有医生${isAdmin() ? '，到“管理”里添加' : ''}</p>`}</div>`;
 }
 
 // ---------- 我的 / 管理 ----------
 function meView() {
   const me = S.me;
-  if (isGuest()) return `<div class="cols"><section class="sec"><h3>访客模式<span>版本 ${esc(S.version)}</span></h3>
+  if (isGuest()) return pageHead('登录', '') + `<div class="cols"><section class="sec"><h3>访客模式<span>版本 ${esc(S.version)}</span></h3>
     <p class="muted">当前未登录，可以查看手术室、光电仪器、预约和医生安排，但不显示顾客信息。工作人员登录后可开始使用、新建和修改预约。</p>
     <div class="row"><button class="btn p" id="goLogin">登录</button></div></section></div>`;
-  let h = `<div class="cols"><section class="sec"><h3>我的账号<span>版本 ${esc(S.version)}</span></h3>
+  let h = pageHead(isAdmin() ? '管理' : '我的', isAdmin() ? '手术间、仪器、医生、项目选项、账号与隐私设置' : '') + `<div class="cols"><section class="sec"><h3>我的账号<span>版本 ${esc(S.version)}</span></h3>
     <div class="it"><span>${esc(me.name)} <small>${esc(me.username)} · ${ROLE[me.role]}</small></span></div>
     <div class="row"><button class="btn" id="chgPw">修改密码</button><button class="btn" id="logout">退出登录</button></div>
     <p class="note">顾客信息仅供院内工作使用。查看全名、修改预约等操作都会记录在日志中。</p></section>`;
@@ -373,13 +385,15 @@ function render() {
   if (!S || dragging) return;
   $('clinicName').textContent = S.settings.clinic_name; document.title = S.settings.clinic_name;
   $('meTab').textContent = isAdmin() ? '管理' : isGuest() ? '登录' : '我的';
-  $('clock').textContent = `${S.me.name} · ${hm(new Date())}`;
+  const nd = new Date();
+  $('clock').textContent = `${nd.getMonth() + 1}月${nd.getDate()}日 周${WK[nd.getDay()]} · ${S.me.name}`;
+  $('bigClock').textContent = hm(nd);
   document.querySelectorAll('#tabs button').forEach(b => b.setAttribute('aria-current', b.dataset.t === tab));
   const v = $('view'), y = window.scrollY, gx = v.querySelector('.g-wrap')?.scrollLeft;
   v.innerHTML = tab === 'or' ? board('room') : tab === 'dev' ? board('device') : tab === 'bk' ? bookings() : tab === 'doc' ? doctors() : meView();
   v.querySelectorAll('[data-x]').forEach(el => { el.style.left = el.dataset.x + '%'; if (el.dataset.w) el.style.width = `max(3px, ${el.dataset.w}%)`; });
   v.querySelectorAll('[data-lane]').forEach(el => { el.style.top = (4 + el.dataset.lane * LANE_PX) + 'px'; el.style.height = (LANE_PX - 6) + 'px'; });
-  v.querySelectorAll('[data-lanes]').forEach(el => { el.style.height = (el.dataset.lanes * LANE_PX + 4) + 'px'; });
+  v.querySelectorAll('[data-lanes]').forEach(el => { el.style.minHeight = (el.dataset.lanes * LANE_PX + 4) + 'px'; });
   v.querySelectorAll('[data-minw]').forEach(el => { el.style.minWidth = el.dataset.minw + 'px'; });
   const gw = v.querySelector('.g-wrap');
   if (gw) { // 排班板：切换日期/视图时自动滚到“现在”或第一台；定时刷新时保持原位置
