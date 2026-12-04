@@ -56,7 +56,7 @@ fieldset{border:0;padding:0;margin:0;min-width:0}
   .tabs button:hover{background:none;color:var(--ink)}
   .tabs button[aria-current=true]{background:none;color:var(--teal);border-top-color:var(--teal);font-weight:700}
   .tabs svg{width:22px;height:22px}
-  .view{padding-top:16px;padding-bottom:120px}
+  .view{padding-top:16px;padding-bottom:160px}
 }
 
 /* ---------- 页面标题 + 统计 ---------- */
