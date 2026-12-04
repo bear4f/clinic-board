@@ -8,6 +8,10 @@
 #   INSTALL_DIR=/opt/clinic-board   REPO=https://github.com/bear4f/clinic-board.git
 set -euo pipefail
 
+# 整个脚本包在函数里：用 curl | bash 运行时，bash 会先读完全部内容再执行，
+# 避免中途的 docker 命令把剩余脚本当成输入读走
+main() {
+
 REPO="${REPO:-https://github.com/bear4f/clinic-board.git}"
 DIR="${INSTALL_DIR:-/opt/clinic-board}"
 DOMAIN="${DOMAIN:-}"
@@ -79,13 +83,13 @@ if [ "$FIRST" = 1 ]; then
   mkdir -p data && chown -R 1000:1000 data
   V="$(git describe --tags --exact-match 2>/dev/null || echo "v$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' package.json | head -n1)-$(git rev-parse --short HEAD)")"; sed -i "s|^APP_VERSION=.*|APP_VERSION=$V|" .env
   say "构建并启动 $V（首次需要几分钟）..."
-  APP_VERSION="$V" docker compose up -d --build
+  APP_VERSION="$V" docker compose up -d --build </dev/null
 else
-  clinic update "$TARGET" || true
+  clinic update "$TARGET" </dev/null || true
 fi
 
 say "等待服务启动 ..."
-for i in $(seq 1 45); do docker compose exec -T app wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1 && break; sleep 2; done
+for i in $(seq 1 45); do docker compose exec -T app wget -qO- http://127.0.0.1:8080/healthz </dev/null >/dev/null 2>&1 && break; sleep 2; done
 
 . ./.env
 IP="$(curl -fsS -4 --max-time 5 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')"
@@ -101,3 +105,6 @@ if [ "$FIRST" = 1 ]; then
 fi
 echo
 echo "  常用命令：clinic update（更新）  clinic rollback（回滚）  clinic backup（备份）  clinic status"
+}
+
+main "$@"

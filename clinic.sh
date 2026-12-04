@@ -33,7 +33,7 @@ fix_perm() { chown -R 1000:1000 data 2>/dev/null || true; }
 healthy() {
   local i
   for i in $(seq 1 45); do
-    if dc exec -T app wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1; then return 0; fi
+    if dc exec -T app wget -qO- http://127.0.0.1:8080/healthz </dev/null >/dev/null 2>&1; then return 0; fi
     sleep 2
   done
   return 1
@@ -42,7 +42,7 @@ healthy() {
 do_backup() { # $1 = 标签
   local tag="${1:-manual}"
   if running; then
-    dc exec -T app node --disable-warning=ExperimentalWarning server/cli.js backup "$tag" | tail -n1 | sed 's|.*data/backups/||'
+    dc exec -T app node --disable-warning=ExperimentalWarning server/cli.js backup "$tag" </dev/null | tail -n1 | sed 's|.*data/backups/||'
   elif [ -f data/clinic.db ]; then
     mkdir -p data/backups
     local f="clinic-$(date +%Y%m%d-%H%M%S)-$tag.db"
