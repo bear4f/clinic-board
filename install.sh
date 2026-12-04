@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # 一键安装：curl -fsSL https://raw.githubusercontent.com/bear4f/clinic-board/main/install.sh | sudo bash
 # 可选环境变量（写在 bash 前面，例如 ... | sudo DOMAIN=pb.example.com bash）：
-#   DOMAIN=域名        启用 HTTPS（需已解析到本机，并开放 80/443 端口）
+#   DOMAIN=域名        启用 HTTPS（需已解析到本机，并开放 80/443 端口）；已安装的也可以用它切换成域名访问
+#   EMAIL=邮箱         证书通知邮箱（Let's Encrypt），不填默认 admin@域名
 #   HTTP_PORT=8080     不用域名时的访问端口
 #   SEED_DEMO=0        不写入示例医生和预约
 #   CN=1               国内服务器：用阿里云镜像安装 Docker
@@ -15,6 +16,7 @@ main() {
 REPO="${REPO:-https://github.com/bear4f/clinic-board.git}"
 DIR="${INSTALL_DIR:-/opt/clinic-board}"
 DOMAIN="${DOMAIN:-}"
+EMAIL="${EMAIL:-${DOMAIN:+admin@$DOMAIN}}"
 HTTP_PORT="${HTTP_PORT:-8080}"
 
 say()  { printf '\033[1;35m▶ %s\033[0m\n' "$*"; }
@@ -63,6 +65,7 @@ SEED_DEMO=${SEED_DEMO:-1}
 HTTP_PORT=$HTTP_PORT
 BIND_ADDR=$BIND
 DOMAIN=$DOMAIN
+ACME_EMAIL=$EMAIL
 COMPOSE_PROFILES=$PROF
 TRUST_PROXY=$TP
 COOKIE_SECURE=$CS
@@ -71,6 +74,24 @@ BACKUP_KEEP=30
 APP_VERSION=dev
 EOF
   chmod 600 .env
+elif [ -n "$DOMAIN" ]; then
+  # 已安装：切换为域名 + HTTPS 访问
+  say "切换为域名访问：$DOMAIN"
+  for kv in "DOMAIN=$DOMAIN" "ACME_EMAIL=$EMAIL" "COMPOSE_PROFILES=https" "BIND_ADDR=127.0.0.1" "TRUST_PROXY=1" "COOKIE_SECURE=1"; do
+    k="${kv%%=*}"; if grep -q "^$k=" .env; then sed -i "s|^$k=.*|$kv|" .env; else echo "$kv" >> .env; fi
+  done
+fi
+
+if [ -n "$DOMAIN" ]; then
+  # 80/443 端口检查与防火墙放行
+  if command -v ss >/dev/null && ss -ltnp 2>/dev/null | grep -E ':(80|443)\s' | grep -vq docker; then
+    echo "  ⚠ 80 或 443 端口已被其他程序占用（如 nginx），请先停止它，否则无法启用 HTTPS："
+    ss -ltnp 2>/dev/null | grep -E ':(80|443)\s' | grep -v docker | sed 's/^/    /'
+  fi
+  if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q 'Status: active'; then ufw allow 80/tcp >/dev/null; ufw allow 443 >/dev/null; fi
+  if command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
+    firewall-cmd -q --permanent --add-service=http --add-service=https && firewall-cmd -q --reload || true
+  fi
 fi
 
 chmod +x clinic.sh install.sh
@@ -86,6 +107,8 @@ if [ "$FIRST" = 1 ]; then
   APP_VERSION="$V" docker compose up -d --build </dev/null
 else
   clinic update "$TARGET" </dev/null || true
+  # 让 .env 的变更（如新启用的 HTTPS）生效
+  docker compose up -d --remove-orphans </dev/null
 fi
 
 say "等待服务启动 ..."
@@ -95,7 +118,11 @@ for i in $(seq 1 45); do docker compose exec -T app wget -qO- http://127.0.0.1:8
 IP="$(curl -fsS -4 --max-time 5 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')"
 echo
 ok "安装完成！版本 $(grep '^APP_VERSION=' .env | cut -d= -f2)"
-if [ -n "${DOMAIN:-}" ]; then echo "  访问地址：https://$DOMAIN"; else
+if [ -n "${DOMAIN:-}" ]; then
+  echo "  访问地址：https://$DOMAIN"
+  echo "  证书：自动申请 Let's Encrypt（90 天，自动续期），申请不到时自动使用自签证书"
+  echo "  如开了 Cloudflare 小黄云：SSL/TLS 加密模式请选“完全（Full）”，不要选“灵活（Flexible）”"
+else
   echo "  访问地址：http://$IP:$HTTP_PORT"
   echo "  （提示：正式使用请绑定域名启用 HTTPS，避免密码和顾客信息明文传输）"
 fi

@@ -422,7 +422,8 @@ function readBody(req) {
 const server = http.createServer(async (req, res) => {
   security(res);
   const url = new URL(req.url, 'http://x');
-  req.ip = (TRUST_PROXY && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || req.socket.remoteAddress;
+  // 经 Caddy 反代时用它给出的真实访客 IP（已识别 Cloudflare 的 CF-Connecting-IP）
+  req.ip = (TRUST_PROXY && (String(req.headers['x-real-ip'] || '').trim() || String(req.headers['x-forwarded-for'] || '').split(',')[0].trim())) || req.socket.remoteAddress;
   req.query = url.searchParams;
   const p = url.pathname;
   if (!p.startsWith('/api/') && p !== '/healthz') {
