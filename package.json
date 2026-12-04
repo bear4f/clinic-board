@@ -1,0 +1,13 @@
+{
+  "name": "clinic-board",
+  "version": "1.0.0",
+  "private": true,
+  "description": "手术室与光电仪器状态看板 + 预约排期（零依赖 Node + SQLite）",
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server/server.js",
+    "dev": "SEED_DEMO=1 DATA_DIR=./data node --disable-warning=ExperimentalWarning server/server.js"
+  },
+  "license": "MIT"
+}

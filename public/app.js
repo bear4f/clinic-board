@@ -1,0 +1,362 @@
+// 前端：原生 JS，无外部依赖（不加载任何 CDN，数据不出院内服务器）
+(() => {
+'use strict';
+const $ = id => document.getElementById(id);
+const pad = n => String(n).padStart(2, '0');
+const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const hm = d => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const toMin = s => { const [a, b] = s.split(':').map(Number); return a * 60 + b; };
+const fromMin = m => `${pad(Math.floor(m / 60) % 24)}:${pad(m % 60)}`;
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const WK = '日一二三四五六';
+const ST = { idle: '空闲', busy: '使用中', off: '停用 / 维护' };
+const ROLE = { admin: '管理员', staff: '工作人员', viewer: '只读' };
+const ICON = {
+  or: '<svg viewBox="0 0 30 30"><path d="M4 18h22M7 18v6M23 18v6"/><circle cx="15" cy="7" r="4"/><path d="M11 7h8"/></svg>',
+  u: '<svg viewBox="0 0 30 30"><rect x="6" y="3" width="14" height="16" rx="3"/><path d="M13 19v4M9 26h8M20 9h4v8"/><path d="M10 9c1.5 1.5 1.5 3 0 4.5M14 8c2.5 2.5 2.5 5 0 7"/></svg>',
+  r: '<svg viewBox="0 0 30 30"><rect x="6" y="3" width="14" height="16" rx="3"/><path d="M13 19v4M9 26h8M20 9h4v8"/><rect x="9" y="7" width="8" height="5" rx="1"/></svg>',
+  l: '<svg viewBox="0 0 30 30"><rect x="6" y="3" width="14" height="16" rx="3"/><path d="M13 19v4M9 26h8M20 11l7-4M20 11l7 0M20 11l7 4"/></svg>' };
+
+let S = null, adm = null, tab = 'or', date = ymd(new Date()), flt = 'all', poll = null;
+try { const h = location.hash.slice(1); if (['or', 'dev', 'bk', 'doc', 'me'].includes(h)) tab = h; } catch {}
+
+// ---------- API ----------
+async function api(method, url, body) {
+  const r = await fetch(url, { method, credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' }, body: body ? JSON.stringify(body) : undefined });
+  let j = {}; try { j = await r.json(); } catch {}
+  if (r.status === 401 && !url.endsWith('/login')) { showLogin(); throw Object.assign(new Error('请先登录'), { quiet: true }); }
+  if (r.status === 403 && j.must_change) { showPw(); throw Object.assign(new Error(j.error), { quiet: true }); }
+  if (!r.ok) throw Object.assign(new Error(j.error || '操作失败'), { status: r.status, data: j });
+  return j;
+}
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 2600); }
+const fail = e => { if (!e.quiet) toast(e.message); };
+
+// ---------- 登录 / 改密 ----------
+function screen(id) { ['login', 'pwPage', 'app'].forEach(x => $(x).hidden = x !== id); }
+function showLogin() { clearInterval(poll); screen('login'); $('lUser').focus(); }
+function showPw() { clearInterval(poll); screen('pwPage'); $('pOld').focus(); }
+$('loginForm').onsubmit = async e => {
+  e.preventDefault(); $('lErr').textContent = '';
+  try { const r = await api('POST', '/api/login', { username: $('lUser').value, password: $('lPass').value }); $('lPass').value = ''; r.must_change ? showPw() : boot(); }
+  catch (err) { $('lErr').textContent = err.message; }
+};
+$('pwForm').onsubmit = async e => {
+  e.preventDefault(); $('pErr').textContent = '';
+  if ($('pNew').value !== $('pNew2').value) { $('pErr').textContent = '两次输入的新密码不一致'; return; }
+  try { await api('POST', '/api/me/password', { old: $('pOld').value, new: $('pNew').value }); ['pOld', 'pNew', 'pNew2'].forEach(i => $(i).value = ''); toast('密码已更新'); boot(); }
+  catch (err) { $('pErr').textContent = err.message; }
+};
+
+// ---------- 数据 ----------
+const canEdit = () => S && S.me.role !== 'viewer';
+const isAdmin = () => S && S.me.role === 'admin';
+const docName = id => (S.doctors.find(d => d.id === id) || {}).name || '—';
+const resName = id => (S.resources.find(r => r.id === id) || {}).name || '已删除';
+const activeDocs = () => S.doctors.filter(d => d.active);
+async function load() {
+  try { S = await api('GET', '/api/state?date=' + date); render(); }
+  catch (e) { fail(e); }
+}
+async function boot() {
+  try { const me = await api('GET', '/api/me'); if (me.must_change) return showPw(); } catch (e) { return; }
+  screen('app'); await load();
+  clearInterval(poll); poll = setInterval(() => { if (!$('sheet').classList.contains('on') && !document.hidden) load(); }, 15000);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S && !$('app').hidden) load(); });
+
+// ---------- 通用 ----------
+function elapsed(t) { const m = Math.max(0, Math.round((Date.now() - t) / 60000)); return m < 60 ? `${m} 分钟` : `${Math.floor(m / 60)} 小时 ${m % 60} 分`; }
+const nowMin = () => { const n = new Date(); return n.getHours() * 60 + n.getMinutes(); };
+function bkState(b) {
+  if (b.status === 'in_progress') return '<span class="tag now">进行中</span>';
+  if (b.status === 'done') return '<span class="tag done">已完成</span>';
+  if (b.date === S.today && nowMin() > toMin(b.start) + b.dur) return '<span class="tag done">未开始/已超时</span>';
+  return '';
+}
+const opts = (arr, v) => arr.map(o => `<option value="${esc(o.v)}"${String(o.v) === String(v) ? ' selected' : ''}>${esc(o.t)}</option>`).join('');
+function open(html) { $('panel').innerHTML = html; $('sheet').classList.add('on'); const f = $('panel').querySelector('input,select,button'); f && f.focus({ preventScroll: true }); }
+function close() { $('sheet').classList.remove('on'); }
+$('sheet').addEventListener('click', e => { if (e.target === $('sheet') || e.target.closest('[data-close]')) close(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+function nextFor(id) {
+  return S.todays.filter(b => b.resource_id === id && b.status === 'scheduled' && toMin(b.start) + b.dur > nowMin()).sort((a, b) => toMin(a.start) - toMin(b.start))[0];
+}
+function dayStrip() {
+  const base = new Date(S.today + 'T00:00:00'), days = [...Array(14)].map((_, i) => { const d = new Date(base); d.setDate(d.getDate() + i); return d; });
+  const btns = days.map((d, i) => { const k = ymd(d);
+    return `<button data-day="${k}" aria-pressed="${k === date}"><span>${i === 0 ? '今天' : '周' + WK[d.getDay()]}</span><b>${d.getDate()}</b>${S.marks[k] ? '<i></i>' : ''}</button>`; }).join('');
+  return `<div class="days">${btns}<input type="date" id="pickDay" value="${esc(date)}" aria-label="选择其他日期"></div>`;
+}
+
+// ---------- 手术室 / 仪器 ----------
+function board(kind) {
+  const list = S.resources.filter(r => r.kind === kind), c = { idle: 0, busy: 0, off: 0 };
+  list.forEach(r => c[r.status]++);
+  const docLabel = kind === 'room' ? '主刀' : '操作';
+  const tiles = list.map(r => {
+    const nx = nextFor(r.id), u = r.use;
+    const body = r.status === 'busy'
+      ? `<span class="lamp">使用中 · ${elapsed(u.since)}</span><span class="proj">${esc(u.project)}</span>
+         <span class="who"><span>${docLabel}</span><b>${esc(docName(u.surgeon_id))}</b>${u.patient ? `<span>顾客</span>${esc(u.patient)}` : ''}</span>`
+      : `<span class="lamp">${ST[r.status]}</span>`;
+    return `<button class="tile ${r.status}" data-res="${r.id}" aria-label="${esc(r.name)} ${ST[r.status]}">
+      <span class="ico">${ICON[r.icon] || ICON.l}</span><h3>${esc(r.name)}</h3><span class="sub">${esc(r.sub)}</span>${body}
+      <span class="nx">${nx ? `下一台 ${esc(nx.start)} ${esc(nx.project)} · ${esc(docName(nx.surgeon_id))}` : '今日无后续预约'}</span></button>`;
+  }).join('');
+  return `<div class="sum"><div class="f"><b>${c.idle}</b><span>空闲</span></div><div class="u"><b>${c.busy}</b><span>使用中</span></div><div><b>${c.off}</b><span>停用</span></div></div>
+  <p class="hint">${canEdit() ? '点击卡片：空闲的可开始使用，使用中的可修改当前手术或结束。' : '当前账号为只读。'}</p>
+  <div class="grid">${tiles || `<p class="empty">还没有${kind === 'room' ? '手术间' : '仪器'}${isAdmin() ? '，到“管理”里添加' : ''}</p>`}</div>`;
+}
+function useSheet(id) {
+  const r = S.resources.find(x => x.id === id); if (!r) return;
+  if (!canEdit()) return toast('当前账号只能查看');
+  if (r.status === 'off') return open(`<h2>${esc(r.name)} 已停用</h2><p class="lead">维护中。管理员可在“管理”里恢复为空闲。</p><div class="row"><button class="btn" data-close>知道了</button></div>`);
+  const busy = r.status === 'busy', u = r.use || {}, type = r.kind === 'room' ? 's' : 'l';
+  const dl = r.kind === 'room' ? '手术医生' : '操作医生';
+  // 可关联的今日预约：本资源优先，其次同类型其他
+  const cands = S.todays.filter(b => b.type === type && (b.status === 'scheduled' || b.id === u.booking_id))
+    .sort((a, b) => (b.resource_id === r.id) - (a.resource_id === r.id) || toMin(a.start) - toMin(b.start));
+  const nx = !busy && cands.find(b => b.resource_id === r.id && Math.abs(toMin(b.start) - nowMin()) <= 90);
+  const pre = busy ? { booking_id: u.booking_id || '', project: u.project, surgeon_id: u.surgeon_id, note: u.note }
+    : nx ? { booking_id: nx.id, project: nx.project, surgeon_id: nx.surgeon_id, note: '' } : { booking_id: '', project: '', surgeon_id: '', note: '' };
+  open(`<h2>${esc(r.name)}${busy ? ' · 使用中' : ''}</h2>
+  <p class="lead">${busy ? `${hm(new Date(u.since))} 开始，已用 ${elapsed(u.since)}` : '选择当前要做的手术，然后开始使用'}</p>
+  <form id="uf">
+   <div class="fld"><label for="uBk">关联预约</label><select id="uBk"><option value="">不关联（临时安排）</option>${cands.map(b =>
+     `<option value="${b.id}"${b.id === pre.booking_id ? ' selected' : ''}>${esc(b.start)} ${esc(b.project)} · ${esc(docName(b.surgeon_id))} · ${esc(b.patient || '未填顾客')}${b.resource_id !== r.id ? '（原定' + esc(resName(b.resource_id)) + '）' : ''}</option>`).join('')}</select></div>
+   <div class="fld"><label for="uProj">当前项目</label><input id="uProj" list="uProjL" value="${esc(pre.project)}" placeholder="选择或输入" required><datalist id="uProjL">${S.options[type].map(o => `<option value="${esc(o.label)}">`).join('')}</datalist></div>
+   <div class="fld"><label for="uDoc">${dl}</label><select id="uDoc" required><option value="">请选择</option>${opts(activeDocs().map(d => ({ v: d.id, t: d.name + (d.title ? ' · ' + d.title : '') })), pre.surgeon_id)}</select></div>
+   <div class="fld"><label for="uPat">顾客</label><input id="uPat" placeholder="${busy && u.patient ? '已登记：' + esc(u.patient) + '（留空不变）' : '关联预约时自动带入，可留空'}" autocomplete="off"></div>
+   <div class="fld"><label for="uNote">备注</label><input id="uNote" value="${esc(pre.note)}" placeholder="如：局麻、加台" autocomplete="off"></div>
+   <p class="err" id="uErr"></p>
+   <div class="row">${busy ? `<button type="button" class="btn d" id="uEnd">结束使用</button><button class="btn p">保存修改</button>` : `<button type="button" class="btn" data-close>取消</button><button class="btn p">开始使用</button>`}</div>
+  </form>`);
+  $('uBk').onchange = () => { const b = cands.find(x => x.id === +$('uBk').value); if (b) { $('uProj').value = b.project; $('uDoc').value = b.surgeon_id; } };
+  $('uf').onsubmit = async e => {
+    e.preventDefault();
+    const body = { booking_id: +$('uBk').value || null, project: $('uProj').value, surgeon_id: +$('uDoc').value, note: $('uNote').value };
+    if ($('uPat').value.trim()) body.patient = $('uPat').value.trim();
+    try { await api('POST', `/api/resources/${r.id}/${busy ? 'update' : 'start'}`, body); close(); toast(busy ? '已更新当前手术' : `${r.name} 已开始使用`); load(); }
+    catch (err) { $('uErr').textContent = err.message; }
+  };
+  if (busy) $('uEnd').onclick = async () => {
+    if ($('uEnd').dataset.sure !== '1') { $('uEnd').dataset.sure = '1'; $('uEnd').textContent = '确认结束？'; return; }
+    try { await api('POST', `/api/resources/${r.id}/end`); close(); toast(`${r.name} 已恢复空闲`); load(); } catch (err) { $('uErr').textContent = err.message; }
+  };
+}
+
+// ---------- 预约 ----------
+function bookings() {
+  const rows = S.bookings.filter(b => flt === 'all' || b.type === flt).sort((a, b) => toMin(a.start) - toMin(b.start)).map(b => {
+    const e = toMin(b.start) + b.dur, same = b.doctor_id === b.surgeon_id;
+    return `<div class="bk" data-bk="${b.id}" tabindex="0"><div class="tm"><b>${esc(b.start)}</b><span>至 ${fromMin(e)}</span></div>
+    <div><h4>${esc(b.project)}<span class="tag ${b.type}">${b.type === 's' ? '手术' : '光电'}</span>${bkState(b)}${b.is_demo ? '<span class="tag demo">示例</span>' : ''}</h4>
+    <div class="kv"><div><span>${b.type === 's' ? '手术间' : '仪器'}</span>${esc(resName(b.resource_id))}</div>
+    <div><span>主诊</span>${esc(docName(b.doctor_id))}</div><div><span>${b.type === 's' ? '手术' : '操作'}</span>${same ? '同主诊' : esc(docName(b.surgeon_id))}</div>
+    <div><span>顾客</span>${esc(b.patient || '—')}</div><div><span>预估</span>${b.dur} 分钟</div>${b.note ? `<div><span>备注</span>${esc(b.note)}</div>` : ''}</div></div></div>`;
+  }).join('');
+  const n = S.bookings.length, mins = S.bookings.reduce((a, b) => a + b.dur, 0);
+  return `<div class="bar">${dayStrip()}<div class="seg">${[['all', '全部'], ['s', '手术'], ['l', '光电']].map(([k, t]) => `<button data-f="${k}" aria-pressed="${flt === k}">${t}</button>`).join('')}</div></div>
+  <p class="hint">${date === S.today ? '今天' : esc(date)} 共 ${n} 个预约，预计 ${Math.round(mins / 6) / 10} 小时${S.settings.mask ? ' · 顾客姓名已脱敏显示' : ''}</p>
+  <div class="list">${rows || '<p class="empty">这一天还没有预约</p>'}</div>`;
+}
+function bookingSheet(b) {
+  const isNew = !b, ro = !canEdit();
+  if (ro && isNew) return;
+  b = b || { type: flt === 'l' ? 'l' : 's', project: '', resource_id: '', doctor_id: '', surgeon_id: '', patient: '', date, start: '09:00', dur: 60, note: '' };
+  const docs = activeDocs().map(d => ({ v: d.id, t: d.name + (d.title ? ' · ' + d.title : '') }));
+  const durs = [15, 30, 45, 60, 90, 120, 150, 180, 240, 300, 360].concat(b.dur).filter((v, i, a) => a.indexOf(v) === i).sort((x, y) => x - y);
+  open(`<h2>${isNew ? '新建预约' : ro ? '预约详情' : '修改预约'}</h2>${b.is_demo ? '<p class="lead">示例数据</p>' : ''}
+  <form id="bf"><fieldset ${ro ? 'disabled' : ''}>
+  <div class="fld"><label>类型</label><div class="seg" id="fType">${[['s', '手术'], ['l', '光电治疗']].map(([k, t]) => `<button type="button" data-v="${k}" aria-pressed="${b.type === k}">${t}</button>`).join('')}</div></div>
+  <div class="fld"><label for="fProj">项目</label><input id="fProj" list="fProjL" value="${esc(b.project)}" placeholder="选择或输入" required autocomplete="off"><datalist id="fProjL"></datalist></div>
+  <div class="fld"><label for="fRes" id="lRes">手术间</label><select id="fRes" required></select></div>
+  <div class="fld"><label for="fDoc">主诊医生</label><select id="fDoc" required><option value="">请选择</option>${opts(docs, b.doctor_id)}</select></div>
+  <div class="fld"><label for="fSur" id="lSur">手术医生</label><select id="fSur"><option value="">同主诊医生</option>${opts(docs, b.surgeon_id !== b.doctor_id ? b.surgeon_id : '')}</select></div>
+  <div class="fld"><label for="fPat">顾客</label><div class="inl"><input id="fPat" ${isNew ? '' : `placeholder="${esc(b.patient || '未填写')}（留空保持不变）"`} autocomplete="off" maxlength="40">${!isNew && b.masked && !ro ? '<button type="button" class="btn sm" id="fReveal">显示全名</button>' : ''}</div></div>
+  <div class="fld"><label for="fDate">日期</label><input id="fDate" type="date" value="${esc(b.date)}" required></div>
+  <div class="fld"><label for="fStart">开始时间</label><input id="fStart" type="time" step="300" value="${esc(b.start)}" required></div>
+  <div class="fld"><label for="fDur">预估时长</label><select id="fDur">${opts(durs.map(d => ({ v: d, t: d < 60 ? d + ' 分钟' : (d % 60 ? Math.floor(d / 60) + ' 小时 ' + d % 60 + ' 分' : d / 60 + ' 小时') })), b.dur)}</select></div>
+  <div class="fld"><label for="fNote">备注</label><textarea id="fNote" maxlength="200" placeholder="麻醉方式、准备事项（请勿填写病情等敏感信息）">${esc(b.note)}</textarea></div>
+  </fieldset><p class="err" id="fErr"></p>
+  <div class="row">${ro ? '<button type="button" class="btn" data-close>关闭</button>' : (isNew ? '<button type="button" class="btn" data-close>取消</button>' : (b.status === 'scheduled' ? '<button type="button" class="btn d" id="fCancel">取消预约</button>' : '')) + '<button class="btn p" id="fSave">保存</button>'}</div></form>`);
+  let type = b.type;
+  const draw = () => {
+    $('fType').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x.dataset.v === type));
+    const res = S.resources.filter(r => r.kind === (type === 's' ? 'room' : 'device')).map(r => ({ v: r.id, t: r.name + (r.status === 'off' ? '（停用）' : '') }));
+    $('fRes').innerHTML = '<option value="">请选择</option>' + opts(res, type === b.type ? b.resource_id : '');
+    $('fProjL').innerHTML = S.options[type].map(o => `<option value="${esc(o.label)}">`).join('');
+    $('lRes').textContent = type === 's' ? '手术间' : '仪器'; $('lSur').textContent = type === 's' ? '手术医生' : '操作医生';
+  };
+  draw();
+  $('fType').onclick = e => { const v = e.target.closest('button')?.dataset.v; if (v && !ro) { type = v; draw(); } };
+  const reveal = $('fReveal');
+  if (reveal) reveal.onclick = async () => { try { const r = await api('GET', `/api/bookings/${b.id}/patient`); $('fPat').value = r.patient; reveal.remove(); } catch (e) { $('fErr').textContent = e.message; } };
+  const save = async force => {
+    const body = { type, project: $('fProj').value, resource_id: +$('fRes').value, doctor_id: +$('fDoc').value, surgeon_id: +$('fSur').value || +$('fDoc').value,
+      date: $('fDate').value, start: $('fStart').value, dur: +$('fDur').value, note: $('fNote').value, force };
+    const p = $('fPat').value.trim(); if (isNew || p) body.patient = p;
+    try { await api(isNew ? 'POST' : 'PUT', isNew ? '/api/bookings' : `/api/bookings/${b.id}`, body); date = body.date; close(); toast('预约已保存'); load(); }
+    catch (err) {
+      $('fErr').textContent = err.message;
+      if (err.data?.soft) { $('fSave').textContent = '仍然保存'; $('fSave').onclick = ev => { ev.preventDefault(); save(true); }; }
+    }
+  };
+  if (!ro) $('bf').onsubmit = e => { e.preventDefault(); save(false); };
+  const c = $('fCancel');
+  if (c) c.onclick = async () => {
+    if (c.dataset.sure !== '1') { c.dataset.sure = '1'; c.textContent = '确认取消？'; return; }
+    try { await api('POST', `/api/bookings/${b.id}/cancel`); close(); toast('预约已取消'); load(); } catch (e) { $('fErr').textContent = e.message; }
+  };
+}
+
+// ---------- 医生 ----------
+function doctors() {
+  const day = S.bookings, isToday = date === S.today;
+  let lo = 8 * 60, hi = 20 * 60;
+  day.forEach(b => { lo = Math.min(lo, Math.floor(toMin(b.start) / 60) * 60); hi = Math.max(hi, Math.ceil((toMin(b.start) + b.dur) / 60) * 60); });
+  const span = hi - lo, nm = nowMin();
+  const cards = activeDocs().map(d => {
+    const mine = day.filter(b => b.doctor_id === d.id || b.surgeon_id === d.id).sort((a, b) => toMin(a.start) - toMin(b.start));
+    const using = isToday ? S.resources.filter(r => r.status === 'busy' && r.use.surgeon_id === d.id) : [];
+    const ops = mine.filter(b => b.surgeon_id === d.id), mins = ops.reduce((a, b) => a + b.dur, 0);
+    const next = isToday && mine.find(b => b.status === 'scheduled' && toMin(b.start) >= nm);
+    let now;
+    if (using.length) now = `<div class="now on">正在 <b>${using.map(r => `${esc(r.name)} · ${esc(r.use.project)}`).join('；')}</b> · 已 ${elapsed(using[0].use.since)}</div>`;
+    else if (isToday) now = `<div class="now">当前空闲${next ? ` · 下一台 ${esc(next.start)} ${esc(next.project)}（${esc(resName(next.resource_id))}）` : mine.length ? ' · 今日安排已结束' : ' · 今日无安排'}</div>`;
+    else now = `<div class="now">${mine.length ? `首台 ${esc(mine[0].start)} ${esc(mine[0].project)}` : '当日无安排'}</div>`;
+    const blocks = ops.map(b => `<span class="blk ${b.type}${b.status === 'done' ? ' done' : ''}${b.status === 'in_progress' ? ' prog' : ''}" data-x="${(toMin(b.start) - lo) / span * 100}" data-w="${b.dur / span * 100}" title="${esc(b.start)} ${esc(b.project)}"></span>`).join('');
+    const rows = mine.map(b => `<div class="drow" data-bk="${b.id}"><span class="t">${esc(b.start)}</span>
+      <span class="d">${esc(b.project)} <span>· ${esc(resName(b.resource_id))} · ${b.surgeon_id === d.id ? (b.doctor_id === d.id ? '主诊+主刀' : '主刀') : '主诊'} · ${esc(b.patient || '—')}</span></span>${bkState(b) || `<span class="muted">${b.dur}分</span>`}</div>`).join('');
+    return { busy: using.length, n: mine.length, html: `<article class="doc"><header><h3>${esc(d.name)}<small>${esc(d.title)}</small></h3>
+      <span class="cnt">${isToday ? '今日' : esc(date.slice(5))} ${ops.length} 台 · ${Math.round(mins / 6) / 10} 小时</span></header>${now}
+      ${mine.length ? `<div class="tl">${blocks}${isToday && nm > lo && nm < hi ? `<span class="nowl" data-x="${(nm - lo) / span * 100}"></span>` : ''}</div>
+      <div class="axis"><span>${fromMin(lo)}</span><span>${fromMin(lo + span / 2)}</span><span>${fromMin(hi)}</span></div>${rows}` : ''}</article>` };
+  }).sort((a, b) => b.busy - a.busy || (b.n > 0) - (a.n > 0));
+  return `<div class="bar">${dayStrip()}</div>
+  <p class="hint">每位医生${date === S.today ? '今日' : '当日'}的手术与光电安排。时间轴显示其主刀/操作的项目，红色为进行中。</p>
+  <div class="docs">${cards.map(c => c.html).join('') || `<p class="empty">还没有医生${isAdmin() ? '，到“管理”里添加' : ''}</p>`}</div>`;
+}
+
+// ---------- 我的 / 管理 ----------
+function meView() {
+  const me = S.me;
+  let h = `<div class="cols"><section class="sec"><h3>我的账号<span>版本 ${esc(S.version)}</span></h3>
+    <div class="it"><span>${esc(me.name)} <small>${esc(me.username)} · ${ROLE[me.role]}</small></span></div>
+    <div class="row"><button class="btn" id="chgPw">修改密码</button><button class="btn" id="logout">退出登录</button></div>
+    <p class="note">顾客信息仅供院内工作使用。查看全名、修改预约等操作都会记录在日志中。</p></section>`;
+  if (!isAdmin()) return h + '</div>';
+  if (!adm) { loadAdmin(); return h + '<section class="sec"><p class="empty">正在加载管理数据…</p></section></div>'; }
+  const resList = kind => adm.resources.filter(r => r.kind === kind).map(r => `<div class="it"><span>${esc(r.name)} <small>${esc(r.sub)}</small></span>
+    ${r.status === 'busy' ? '<small>使用中</small>' : `<select data-rst="${r.id}" aria-label="状态"><option value="idle"${r.status === 'idle' ? ' selected' : ''}>可用</option><option value="off"${r.status === 'off' ? ' selected' : ''}>停用</option></select>`}
+    <button class="x" data-redit="${r.id}">改名</button><button class="x" data-rdel="${r.id}" aria-label="删除">删除</button></div>`).join('');
+  const optList = k => S.options[k].map(o => `<div class="it"><span>${esc(o.label)}</span><button class="x" data-odel="${o.id}">删除</button></div>`).join('');
+  const st = adm.settings;
+  h += `<section class="sec"><h3>手术间<span>${adm.resources.filter(r => r.kind === 'room').length} 间</span></h3>${resList('room')}
+    <form class="add" data-add="room"><input name="name" placeholder="名称，如 7号手术间" required maxlength="30"><input name="sub" placeholder="说明（可选）" maxlength="40"><button>添加</button></form></section>
+  <section class="sec"><h3>光电仪器<span>${adm.resources.filter(r => r.kind === 'device').length} 台</span></h3>${resList('device')}
+    <form class="add" data-add="device"><select name="icon" aria-label="类型"><option value="u">超声</option><option value="r">射频</option><option value="l">激光/光</option></select><input name="name" placeholder="名称，如 Fotona 4D" required maxlength="30"><input name="sub" placeholder="所在治疗室" maxlength="40"><button>添加</button></form></section>
+  <section class="sec"><h3>医生<span>主诊 / 手术医生下拉选项</span></h3>${activeDocs().map(d => `<div class="it"><span>${esc(d.name)} <small>${esc(d.title)}</small></span><button class="x" data-dedit="${d.id}">修改</button><button class="x" data-ddel="${d.id}">停用</button></div>`).join('')}
+    <form class="add" data-add="doctor"><input name="name" placeholder="姓名" required maxlength="20"><input name="title" placeholder="职称（可选）" maxlength="20"><button>添加</button></form></section>
+  <section class="sec"><h3>手术项目选项</h3>${optList('s')}<form class="add" data-add="opt-s"><input name="label" placeholder="新增手术项目" required maxlength="30"><button>添加</button></form></section>
+  <section class="sec"><h3>光电项目选项</h3>${optList('l')}<form class="add" data-add="opt-l"><input name="label" placeholder="新增光电项目" required maxlength="30"><button>添加</button></form></section>
+  <section class="sec"><h3>账号与权限<span>管理员 / 工作人员 / 只读</span></h3>${adm.users.map(u => `<div class="it"><span>${esc(u.name)} <small>${esc(u.username)}${u.active ? '' : ' · 已停用'}${u.must_change ? ' · 未改初始密码' : ''}</small></span>
+    <select data-urole="${u.id}" aria-label="角色">${opts(Object.entries(ROLE).map(([v, t]) => ({ v, t })), u.role)}</select>
+    <button class="x" data-ureset="${u.id}">重置密码</button><button class="x" data-uact="${u.id}" data-on="${u.active ? 0 : 1}">${u.active ? '停用' : '启用'}</button></div>`).join('')}
+    <form class="add" data-add="user"><input name="name" placeholder="姓名" required maxlength="20"><input name="username" placeholder="登录账号（字母数字）" required maxlength="30" pattern="[A-Za-z0-9_.\\-]{2,30}"><select name="role"><option value="staff">工作人员</option><option value="viewer">只读</option><option value="admin">管理员</option></select><button>添加</button></form>
+    <p class="note">工作人员：可开始/结束手术间、增改预约。只读：只能查看，顾客姓名始终脱敏。</p></section>
+  <section class="sec"><h3>隐私与系统</h3>
+    <div class="add"><input id="sName" value="${esc(st.clinic_name)}" maxlength="30" aria-label="机构名称"><button id="sNameSave">保存名称</button></div>
+    <label class="switch"><input type="checkbox" id="sMask"${st.mask_patients ? ' checked' : ''}> 列表中脱敏显示顾客姓名（周** ）</label>
+    <div class="add"><label class="switch" for="sRet">顾客信息保留天数</label><input id="sRet" type="number" min="0" max="3650" value="${st.retention_days}"><button id="sRetSave">保存</button></div>
+    <p class="note">超过保留天数的预约会自动清除顾客姓名和备注（0 = 不清除）。数据库每天自动备份到服务器 data/backups。</p>
+    <div class="row"><button class="btn" id="bkNow">立即备份</button>${adm.demo ? `<button class="btn d" id="clrDemo">清除示例数据（${adm.demo}）</button>` : ''}</div>
+    ${adm.backups.length ? `<p class="note">最近备份：${adm.backups.map(esc).join('、')}</p>` : ''}</section>
+  <section class="sec"><h3>操作日志<button class="btn sm" id="showLog">查看</button></h3><div class="log" id="log"></div></section></div>`;
+  return h;
+}
+async function loadAdmin() { try { adm = await api('GET', '/api/admin/overview'); if (tab === 'me') render(); } catch (e) { fail(e); } }
+async function act(method, url, body, msg) { try { const r = await api(method, url, body); if (msg) toast(msg); adm = null; await load(); return r; } catch (e) { fail(e); return null; } }
+function showPassword(title, user, pw) {
+  open(`<h2>${esc(title)}</h2><p class="lead">请把以下信息告知 ${esc(user)}，对方首次登录时需要改密码。此密码只显示这一次。</p>
+  <div class="pw">${esc(pw)}</div><div class="row"><button class="btn" id="cpPw">复制</button><button class="btn p" data-close>完成</button></div>`);
+  $('cpPw').onclick = () => navigator.clipboard?.writeText(pw).then(() => toast('已复制'), () => toast('请手动复制'));
+}
+function editSheet(title, fields, onSave) {
+  open(`<h2>${esc(title)}</h2><form id="ef">${fields.map(f => `<div class="fld"><label for="e_${f.k}">${esc(f.t)}</label><input id="e_${f.k}" value="${esc(f.v)}" maxlength="${f.max || 30}"${f.req ? ' required' : ''}></div>`).join('')}
+  <p class="err" id="eErr"></p><div class="row"><button type="button" class="btn" data-close>取消</button><button class="btn p">保存</button></div></form>`);
+  $('ef').onsubmit = async e => { e.preventDefault(); const v = Object.fromEntries(fields.map(f => [f.k, $('e_' + f.k).value]));
+    try { await onSave(v); close(); } catch (err) { $('eErr').textContent = err.message; } };
+}
+function pwSheet() {
+  open(`<h2>修改密码</h2><form id="mf"><div class="fld"><label for="mOld">当前密码</label><input id="mOld" type="password" autocomplete="current-password" required></div>
+  <div class="fld"><label for="mNew">新密码</label><input id="mNew" type="password" autocomplete="new-password" minlength="8" required></div>
+  <p class="err" id="mErr"></p><div class="row"><button type="button" class="btn" data-close>取消</button><button class="btn p">保存</button></div></form>`);
+  $('mf').onsubmit = async e => { e.preventDefault(); try { await api('POST', '/api/me/password', { old: $('mOld').value, new: $('mNew').value }); close(); toast('密码已更新'); } catch (err) { $('mErr').textContent = err.message; } };
+}
+
+// ---------- 渲染 / 事件 ----------
+const TITLES = { or: '手术室', dev: '光电仪器', bk: '预约', doc: '医生', me: '我的' };
+function render() {
+  if (!S) return;
+  $('clinicName').textContent = S.settings.clinic_name; document.title = S.settings.clinic_name;
+  $('meTab').textContent = isAdmin() ? '管理' : '我的';
+  $('clock').textContent = `${S.me.name} · ${hm(new Date())}`;
+  document.querySelectorAll('#tabs button').forEach(b => b.setAttribute('aria-current', b.dataset.t === tab));
+  const v = $('view'), y = window.scrollY;
+  v.innerHTML = tab === 'or' ? board('room') : tab === 'dev' ? board('device') : tab === 'bk' ? bookings() : tab === 'doc' ? doctors() : meView();
+  v.querySelectorAll('[data-x]').forEach(el => { el.style.left = el.dataset.x + '%'; if (el.dataset.w) el.style.width = `max(3px, ${el.dataset.w}%)`; });
+  $('fab').hidden = !(canEdit() && (tab === 'bk' || tab === 'doc'));
+  const sel = v.querySelector('.days [aria-pressed=true]'); if (sel) sel.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  window.scrollTo(0, y);
+}
+$('tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; tab = b.dataset.t; try { history.replaceState(null, '', '#' + tab); } catch {} window.scrollTo(0, 0); if (tab === 'me') adm = null; render(); if (tab !== 'me') load(); });
+$('fab').addEventListener('click', () => bookingSheet());
+const findBk = id => S.bookings.find(b => b.id === id) || S.todays.find(b => b.id === id);
+const V = $('view');
+V.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset.bk) bookingSheet(findBk(+e.target.dataset.bk)); });
+V.addEventListener('change', async e => {
+  const t = e.target;
+  if (t.id === 'pickDay' && t.value) { date = t.value; load(); }
+  else if (t.dataset.rst) act('PUT', `/api/admin/resources/${t.dataset.rst}`, { status: t.value }, '状态已更新');
+  else if (t.dataset.urole) act('PUT', `/api/admin/users/${t.dataset.urole}`, { role: t.value }, '角色已更新');
+  else if (t.id === 'sMask') act('PUT', '/api/admin/settings', { mask_patients: t.checked }, '已保存');
+});
+V.addEventListener('click', async e => {
+  const t = e.target.closest('button,[data-bk]'); if (!t) return;
+  const d = t.dataset;
+  if (d.res) useSheet(+d.res);
+  else if (d.day) { date = d.day; load(); }
+  else if (d.f) { flt = d.f; render(); }
+  else if (d.bk) bookingSheet(findBk(+d.bk));
+  else if (t.id === 'logout') { try { await api('POST', '/api/logout'); } catch {} S = null; showLogin(); }
+  else if (t.id === 'chgPw') pwSheet();
+  else if (d.rdel) { const r = adm.resources.find(x => x.id === +d.rdel); if (t.dataset.sure !== '1') { t.dataset.sure = '1'; t.textContent = '确认？'; return; } act('DELETE', `/api/admin/resources/${d.rdel}`, null, `已删除 ${r.name}`); }
+  else if (d.redit) { const r = adm.resources.find(x => x.id === +d.redit); editSheet('修改 ' + r.name, [{ k: 'name', t: '名称', v: r.name, req: 1 }, { k: 'sub', t: '说明', v: r.sub, max: 40 }], v => api('PUT', `/api/admin/resources/${r.id}`, v).then(() => { adm = null; load(); })); }
+  else if (d.ddel) { if (t.dataset.sure !== '1') { t.dataset.sure = '1'; t.textContent = '确认？'; return; } act('DELETE', `/api/admin/doctors/${d.ddel}`, null, '已停用'); }
+  else if (d.dedit) { const x = S.doctors.find(y => y.id === +d.dedit); editSheet('修改医生', [{ k: 'name', t: '姓名', v: x.name, req: 1, max: 20 }, { k: 'title', t: '职称', v: x.title, max: 20 }], v => api('PUT', `/api/admin/doctors/${x.id}`, v).then(() => { adm = null; load(); })); }
+  else if (d.odel) act('DELETE', `/api/admin/options/${d.odel}`, null, '已删除');
+  else if (d.ureset) { if (t.dataset.sure !== '1') { t.dataset.sure = '1'; t.textContent = '确认重置？'; return; } const u = adm.users.find(x => x.id === +d.ureset); const r = await act('POST', `/api/admin/users/${u.id}/reset`); if (r) showPassword('密码已重置', u.name, r.password); }
+  else if (d.uact) act('PUT', `/api/admin/users/${d.uact}`, { active: d.on === '1' }, '已更新');
+  else if (t.id === 'sNameSave') act('PUT', '/api/admin/settings', { clinic_name: $('sName').value }, '已保存');
+  else if (t.id === 'sRetSave') act('PUT', '/api/admin/settings', { retention_days: +$('sRet').value }, '已保存');
+  else if (t.id === 'bkNow') { const r = await act('POST', '/api/admin/backup'); if (r) toast('已备份：' + r.file); }
+  else if (t.id === 'clrDemo') { if (t.dataset.sure !== '1') { t.dataset.sure = '1'; t.textContent = '确认清除全部示例？'; return; } act('POST', '/api/admin/clear-demo', null, '示例数据已清除'); }
+  else if (t.id === 'showLog') {
+    try { const rows = await api('GET', '/api/admin/audit');
+      $('log').innerHTML = rows.map(r => { const dt = new Date(r.ts); return `<div><time>${dt.getMonth() + 1}/${dt.getDate()} ${hm(dt)}</time><b>${esc(r.username || '系统')}</b> ${esc(r.action)} ${esc(r.target || '')} <span class="muted">${esc(r.detail || '')}</span></div>`; }).join('') || '<p class="empty">暂无</p>';
+    } catch (err) { fail(err); }
+  }
+});
+V.addEventListener('submit', async e => {
+  e.preventDefault(); const f = e.target, k = f.dataset.add, v = Object.fromEntries(new FormData(f));
+  let r;
+  if (k === 'room' || k === 'device') r = await act('POST', '/api/admin/resources', { ...v, kind: k }, '已添加');
+  else if (k === 'doctor') r = await act('POST', '/api/admin/doctors', v, '已添加');
+  else if (k === 'opt-s' || k === 'opt-l') r = await act('POST', '/api/admin/options', { kind: k.slice(-1), label: v.label }, '已添加');
+  else if (k === 'user') { r = await act('POST', '/api/admin/users', v); if (r) showPassword('账号已创建', v.name, `账号 ${v.username}　密码 ${r.password}`); }
+});
+setInterval(() => { if (S && !$('app').hidden && !$('sheet').classList.contains('on') && tab !== 'me') render(); }, 30000);
+boot();
+})();

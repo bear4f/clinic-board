@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# 一键安装：curl -fsSL https://raw.githubusercontent.com/bear4f/clinic-board/main/install.sh | sudo bash
+# 可选环境变量（写在 bash 前面，例如 ... | sudo DOMAIN=pb.example.com bash）：
+#   DOMAIN=域名        启用 HTTPS（需已解析到本机，并开放 80/443 端口）
+#   HTTP_PORT=8080     不用域名时的访问端口
+#   SEED_DEMO=0        不写入示例医生和预约
+#   CN=1               国内服务器：用阿里云镜像安装 Docker
+#   INSTALL_DIR=/opt/clinic-board   REPO=https://github.com/bear4f/clinic-board.git
+set -euo pipefail
+
+REPO="${REPO:-https://github.com/bear4f/clinic-board.git}"
+DIR="${INSTALL_DIR:-/opt/clinic-board}"
+DOMAIN="${DOMAIN:-}"
+HTTP_PORT="${HTTP_PORT:-8080}"
+
+say()  { printf '\033[1;35m▶ %s\033[0m\n' "$*"; }
+ok()   { printf '\033[1;32m✔ %s\033[0m\n' "$*"; }
+die()  { printf '\033[1;31m✘ %s\033[0m\n' "$*" >&2; exit 1; }
+
+[ "$(id -u)" = 0 ] || die "请用 root 运行（命令前加 sudo）"
+
+pkg_install() {
+  if command -v apt-get >/dev/null; then apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@"
+  elif command -v dnf >/dev/null; then dnf install -y -q "$@"
+  elif command -v yum >/dev/null; then yum install -y -q "$@"
+  else die "请先手动安装：$*"; fi
+}
+
+say "检查依赖 ..."
+command -v git  >/dev/null || pkg_install git
+command -v curl >/dev/null || pkg_install curl
+if ! command -v docker >/dev/null; then
+  say "安装 Docker ..."
+  curl -fsSL https://get.docker.com -o /tmp/get-docker.sh
+  if [ "${CN:-0}" = 1 ]; then sh /tmp/get-docker.sh --mirror Aliyun; else sh /tmp/get-docker.sh; fi
+  systemctl enable --now docker >/dev/null 2>&1 || true
+fi
+docker compose version >/dev/null 2>&1 || pkg_install docker-compose-plugin || die "缺少 docker compose 插件"
+
+if [ -d "$DIR/.git" ]; then
+  say "已存在 $DIR，获取最新代码 ..."
+  git -C "$DIR" fetch -q --tags --force origin
+else
+  say "下载程序到 $DIR ..."
+  git clone -q "$REPO" "$DIR"
+fi
+cd "$DIR"
+
+FIRST=0
+if [ ! -f .env ]; then
+  FIRST=1
+  PW="$(LC_ALL=C tr -dc 'A-HJ-NP-Za-km-z2-9' </dev/urandom 2>/dev/null | head -c 14 || true)"
+  if [ -n "$DOMAIN" ]; then PROF=https; BIND=127.0.0.1; TP=1; CS=1; else PROF=; BIND=0.0.0.0; TP=0; CS=0; fi
+  cat > .env <<EOF
+ADMIN_USER=admin
+ADMIN_PASSWORD=$PW
+TZ=Asia/Shanghai
+SEED_DEMO=${SEED_DEMO:-1}
+HTTP_PORT=$HTTP_PORT
+BIND_ADDR=$BIND
+DOMAIN=$DOMAIN
+COMPOSE_PROFILES=$PROF
+TRUST_PROXY=$TP
+COOKIE_SECURE=$CS
+SESSION_HOURS=12
+BACKUP_KEEP=30
+APP_VERSION=dev
+EOF
+  chmod 600 .env
+fi
+
+chmod +x clinic.sh install.sh
+ln -sf "$DIR/clinic.sh" /usr/local/bin/clinic
+
+# 部署最新发布版本（没有发布版本时用 main）
+TARGET="$(git tag -l 'v*' --sort=-v:refname | head -n1)"; [ -n "$TARGET" ] || TARGET=origin/main
+if [ "$FIRST" = 1 ]; then
+  git -c advice.detachedHead=false checkout -q "$TARGET"
+  mkdir -p data && chown -R 1000:1000 data
+  V="$(git describe --tags --always)"; sed -i "s|^APP_VERSION=.*|APP_VERSION=$V|" .env
+  say "构建并启动 $V（首次需要几分钟）..."
+  APP_VERSION="$V" docker compose up -d --build
+else
+  clinic update "$TARGET" || true
+fi
+
+say "等待服务启动 ..."
+for i in $(seq 1 45); do docker compose exec -T app wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1 && break; sleep 2; done
+
+. ./.env
+IP="$(curl -fsS -4 --max-time 5 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')"
+echo
+ok "安装完成！版本 $(git describe --tags --always)"
+if [ -n "${DOMAIN:-}" ]; then echo "  访问地址：https://$DOMAIN"; else
+  echo "  访问地址：http://$IP:$HTTP_PORT"
+  echo "  （提示：正式使用请绑定域名启用 HTTPS，避免密码和顾客信息明文传输）"
+fi
+if [ "$FIRST" = 1 ]; then
+  echo "  管理员账号：$ADMIN_USER"
+  echo "  初始密码：  $ADMIN_PASSWORD   （首次登录后会要求修改）"
+fi
+echo
+echo "  常用命令：clinic update（更新）  clinic rollback（回滚）  clinic backup（备份）  clinic status"
