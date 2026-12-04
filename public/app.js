@@ -159,24 +159,79 @@ function useSheet(id) {
 }
 
 // ---------- 预约 ----------
-function bookings() {
-  const rows = S.bookings.filter(b => flt === 'all' || b.type === flt).sort((a, b) => toMin(a.start) - toMin(b.start)).map(b => {
-    const e = toMin(b.start) + b.dur, same = b.doctor_id === b.surgeon_id;
-    return `<div class="bk" data-bk="${b.id}" tabindex="0"><div class="tm"><b>${esc(b.start)}</b><span>至 ${fromMin(e)}</span></div>
-    <div><h4>${esc(b.project)}<span class="tag ${b.type}">${b.type === 's' ? '手术' : '光电'}</span>${bkState(b)}${b.is_demo ? '<span class="tag demo">示例</span>' : ''}</h4>
-    <div class="kv"><div><span>${b.type === 's' ? '手术间' : '仪器'}</span>${esc(resName(b.resource_id))}</div>
-    <div><span>主诊</span>${esc(docName(b.doctor_id))}</div><div><span>${b.type === 's' ? '手术' : '操作'}</span>${same ? '同主诊' : esc(docName(b.surgeon_id))}</div>
-    <div><span>顾客</span>${esc(b.patient || '—')}</div><div><span>预估</span>${b.dur} 分钟</div>${b.note ? `<div><span>备注</span>${esc(b.note)}</div>` : ''}</div></div></div>`;
+let gKey = '', bview = 'doc'; // 预约视图：doc 按医生 | res 按手术间/仪器 | list 列表
+try { const v = localStorage.getItem('bview'); if (['doc', 'res', 'list'].includes(v)) bview = v; } catch {}
+const HOUR_PX = 84, LANE_PX = 56;
+// 时间轴排班板：每行一个医生（或手术间），预约按时间画成色块
+function gantt(rows, list, emptyMsg) {
+  if (!list.length && !rows.some(r => r.always)) return `<p class="empty">${emptyMsg}</p>`;
+  let lo = 8 * 60, hi = 20 * 60;
+  list.forEach(b => { lo = Math.min(lo, Math.floor(toMin(b.start) / 60) * 60); hi = Math.max(hi, Math.ceil((toMin(b.start) + b.dur) / 60) * 60); });
+  const span = hi - lo, isToday = date === S.today, nm = nowMin();
+  const pct = m => (m - lo) / span * 100;
+  const hours = []; for (let h = lo; h <= hi; h += 60) hours.push(h);
+  const nowLine = isToday && nm > lo && nm < hi ? `<span class="g-now" data-x="${pct(nm)}"></span>` : '';
+  const body = rows.map(r => {
+    // 分道：同一行里时间重叠的预约错开显示
+    const items = r.items.slice().sort((a, b) => toMin(a.b.start) - toMin(b.b.start)), ends = [];
+    items.forEach(it => { const s0 = toMin(it.b.start); let k = ends.findIndex(e => e <= s0); if (k < 0) { k = ends.length; ends.push(0); } ends[k] = s0 + it.b.dur; it.lane = k; });
+    const lanes = Math.max(1, ends.length);
+    const mins = items.filter(it => !it.ghost).reduce((a, it) => a + it.b.dur, 0);
+    const blocks = items.map(({ b, ghost, lane }) => {
+      const st = b.status === 'in_progress' ? ' prog' : b.status === 'done' ? ' done' : '';
+      const line2 = [r.kind === 'doc' ? resName(b.resource_id) : docName(b.surgeon_id), b.patient].filter(Boolean).map(esc).join(' · ');
+      return `<button class="g-blk ${b.type}${st}${ghost ? ' ghost' : ''}" data-bk="${b.id}" data-x="${pct(toMin(b.start))}" data-w="${b.dur / span * 100}" data-lane="${lane}"
+        title="${esc(b.start)}–${fromMin(toMin(b.start) + b.dur)} ${esc(b.project)} · ${esc(resName(b.resource_id))} · 主诊 ${esc(docName(b.doctor_id))} / ${b.type === 's' ? '手术' : '操作'} ${esc(docName(b.surgeon_id))}">
+        <b>${esc(b.start)}${ghost ? ' 主诊' : ''}</b> ${esc(b.project)}<span>${line2}</span></button>`;
+    }).join('');
+    const busy = isToday && r.busy ? `<em>${esc(r.busy)}</em>` : '';
+    return `<div class="g-row"><div class="g-name"><b>${esc(r.label)}</b><span>${items.filter(it => !it.ghost).length}个 ${Math.round(mins / 6) / 10}小时</span>${busy}</div>
+      <div class="g-track" data-row="${r.kind}:${r.id}" data-lanes="${lanes}" data-lo="${lo}" data-span="${span}">${hours.slice(1, -1).map(h => `<i class="g-tick" data-x="${pct(h)}"></i>`).join('')}${blocks}${nowLine}</div></div>`;
   }).join('');
-  const n = S.bookings.length, mins = S.bookings.reduce((a, b) => a + b.dur, 0);
-  return `<div class="bar">${dayStrip()}<div class="seg">${[['all', '全部'], ['s', '手术'], ['l', '光电']].map(([k, t]) => `<button data-f="${k}" aria-pressed="${flt === k}">${t}</button>`).join('')}</div></div>
-  <p class="hint">${date === S.today ? '今天' : esc(date)} 共 ${n} 个预约，预计 ${Math.round(mins / 6) / 10} 小时${S.settings.mask ? ' · 顾客姓名已脱敏显示' : ''}</p>
-  <div class="list">${rows || '<p class="empty">这一天还没有预约</p>'}</div>`;
+  const head = `<div class="g-row g-head"><div class="g-name"></div><div class="g-axis">${hours.slice(0, -1).map(h => `<span data-x="${pct(h)}">${fromMin(h)}</span>`).join('')}</div></div>`;
+  return `<div class="g-wrap"><div class="gantt" data-minw="${span / 60 * HOUR_PX + 110}">${head}${body}</div></div>
+  <p class="note">${canEdit() ? '点击色块查看/修改预约；点击空白处可直接在该时间新建预约。' : '点击色块查看详情。'}虚线框表示该医生是主诊、由其他医生操作。</p>`;
 }
-function bookingSheet(b) {
+function bookings() {
+  const list = S.bookings.filter(b => flt === 'all' || b.type === flt);
+  let main;
+  if (bview === 'doc') {
+    const rows = S.doctors.map(d => {
+      const items = list.filter(b => b.surgeon_id === d.id).map(b => ({ b }))
+        .concat(list.filter(b => b.doctor_id === d.id && b.surgeon_id !== d.id).map(b => ({ b, ghost: true })));
+      const using = S.resources.filter(r => r.status === 'busy' && r.use.surgeon_id === d.id);
+      return { kind: 'doc', id: d.id, label: d.name, items, always: !!d.active,
+        busy: using.length ? `正在 ${using.map(r => r.name).join('、')}` : '' };
+    }).filter(r => r.always || r.items.length)
+      .sort((a, b) => (b.items.length > 0) - (a.items.length > 0));
+    main = gantt(rows, list, '还没有医生');
+  } else if (bview === 'res') {
+    const kinds = flt === 's' ? ['room'] : flt === 'l' ? ['device'] : ['room', 'device'];
+    const rows = S.resources.filter(r => kinds.includes(r.kind)).map(r => ({ kind: 'res', id: r.id, label: r.name, items: list.filter(b => b.resource_id === r.id).map(b => ({ b })), always: true,
+      busy: r.status === 'busy' ? '使用中' : r.status === 'off' ? '停用' : '' }));
+    main = gantt(rows, list, '还没有手术间或仪器');
+  } else {
+    const rows = list.slice().sort((a, b) => toMin(a.start) - toMin(b.start)).map(b => {
+      const e = toMin(b.start) + b.dur, same = b.doctor_id === b.surgeon_id;
+      return `<div class="bk" data-bk="${b.id}" tabindex="0"><div class="tm"><b>${esc(b.start)}</b><span>至 ${fromMin(e)}</span></div>
+      <div><h4>${esc(b.project)}<span class="tag ${b.type}">${b.type === 's' ? '手术' : '光电'}</span>${bkState(b)}${b.is_demo ? '<span class="tag demo">示例</span>' : ''}</h4>
+      <div class="kv"><div><span>${b.type === 's' ? '手术间' : '仪器'}</span>${esc(resName(b.resource_id))}</div>
+      <div><span>主诊</span>${esc(docName(b.doctor_id))}</div><div><span>${b.type === 's' ? '手术' : '操作'}</span>${same ? '同主诊' : esc(docName(b.surgeon_id))}</div>
+      <div><span>顾客</span>${esc(b.patient || '—')}</div><div><span>预估</span>${b.dur} 分钟</div>${b.note ? `<div><span>备注</span>${esc(b.note)}</div>` : ''}</div></div></div>`;
+    }).join('');
+    main = `<div class="list">${rows || '<p class="empty">这一天还没有预约</p>'}</div>`;
+  }
+  const n = list.length, mins = list.reduce((a, b) => a + b.dur, 0);
+  const seg = (arr, key, cur) => `<div class="seg">${arr.map(([k, t]) => `<button data-${key}="${k}" aria-pressed="${cur === k}">${t}</button>`).join('')}</div>`;
+  return `<div class="bar">${dayStrip()}</div>
+  <div class="bar">${seg([['doc', '按医生'], ['res', '按手术间/仪器'], ['list', '列表']], 'bv', bview)}${seg([['all', '全部'], ['s', '手术'], ['l', '光电']], 'f', flt)}
+  <span class="hint g-sum">${date === S.today ? '今天' : esc(date)} 共 ${n} 个预约，预计 ${Math.round(mins / 6) / 10} 小时</span></div>
+  ${main}`;
+}
+function bookingSheet(b, preset) {
   const isNew = !b, ro = !canEdit();
   if (ro && isNew) return;
-  b = b || { type: flt === 'l' ? 'l' : 's', project: '', resource_id: '', doctor_id: '', surgeon_id: '', patient: '', date, start: '09:00', dur: 60, note: '' };
+  b = b || { type: flt === 'l' ? 'l' : 's', project: '', resource_id: '', doctor_id: '', surgeon_id: '', patient: '', date, start: '09:00', dur: 60, note: '', ...preset };
   const docs = activeDocs().map(d => ({ v: d.id, t: d.name + (d.title ? ' · ' + d.title : '') }));
   const durs = [15, 30, 45, 60, 90, 120, 150, 180, 240, 300, 360].concat(b.dur).filter((v, i, a) => a.indexOf(v) === i).sort((x, y) => x - y);
   open(`<h2>${isNew ? '新建预约' : ro ? '预约详情' : '修改预约'}</h2>${b.is_demo ? '<p class="lead">示例数据</p>' : ''}
@@ -320,9 +375,29 @@ function render() {
   $('meTab').textContent = isAdmin() ? '管理' : isGuest() ? '登录' : '我的';
   $('clock').textContent = `${S.me.name} · ${hm(new Date())}`;
   document.querySelectorAll('#tabs button').forEach(b => b.setAttribute('aria-current', b.dataset.t === tab));
-  const v = $('view'), y = window.scrollY;
+  const v = $('view'), y = window.scrollY, gx = v.querySelector('.g-wrap')?.scrollLeft;
   v.innerHTML = tab === 'or' ? board('room') : tab === 'dev' ? board('device') : tab === 'bk' ? bookings() : tab === 'doc' ? doctors() : meView();
   v.querySelectorAll('[data-x]').forEach(el => { el.style.left = el.dataset.x + '%'; if (el.dataset.w) el.style.width = `max(3px, ${el.dataset.w}%)`; });
+  v.querySelectorAll('[data-lane]').forEach(el => { el.style.top = (4 + el.dataset.lane * LANE_PX) + 'px'; el.style.height = (LANE_PX - 6) + 'px'; });
+  v.querySelectorAll('[data-lanes]').forEach(el => { el.style.height = (el.dataset.lanes * LANE_PX + 4) + 'px'; });
+  v.querySelectorAll('[data-minw]').forEach(el => { el.style.minWidth = el.dataset.minw + 'px'; });
+  const gw = v.querySelector('.g-wrap');
+  if (gw) { // 排班板：切换日期/视图时自动滚到“现在”或第一台；定时刷新时保持原位置
+    const key = date + bview + flt;
+    const tr = gw.querySelector('.g-track');
+    if (key !== gKey && tr) {
+      gKey = key;
+      const lo = +tr.dataset.lo, pxm = tr.offsetWidth / +tr.dataset.span, visMin = (gw.clientWidth - gw.querySelector('.g-name').offsetWidth) / pxm;
+      const starts = b => toMin(b.start), nm = nowMin();
+      let target = null;
+      if (date === S.today) { // 从仍未结束的最早一台开始显示，同时保证“现在”线在屏幕内
+        const left = S.bookings.filter(b => starts(b) + b.dur > nm).map(starts);
+        target = Math.max(Math.min(nm, ...left), nm - visMin * 0.7);
+      } else if (S.bookings.length) target = Math.min(...S.bookings.map(starts));
+      if (target != null) gw.scrollLeft = Math.max(0, (target - 10 - lo) * pxm);
+    }
+    else if (gx != null) gw.scrollLeft = gx;
+  }
   $('fab').hidden = !(canEdit() && (tab === 'bk' || tab === 'doc'));
   const sel = v.querySelector('.days [aria-pressed=true]'); if (sel) sel.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   window.scrollTo(0, y);
@@ -341,11 +416,22 @@ V.addEventListener('change', async e => {
   else if (t.id === 'sPublic') act('PUT', '/api/admin/settings', { public_view: t.checked }, '已保存');
 });
 V.addEventListener('click', async e => {
+  const tr = e.target.closest('.g-track');
+  if (tr && !e.target.closest('[data-bk]')) { // 点击排班板空白处：在该时间新建预约
+    if (!canEdit()) return;
+    const rect = tr.getBoundingClientRect(), m = +tr.dataset.lo + (e.clientX - rect.left) / rect.width * +tr.dataset.span;
+    const start = fromMin(Math.max(0, Math.min(23 * 60 + 45, Math.floor(m / 15) * 15)));
+    const [kind, id] = tr.dataset.row.split(':');
+    if (kind === 'doc') return bookingSheet(null, { doctor_id: +id, start });
+    const r = S.resources.find(x => x.id === +id);
+    return bookingSheet(null, { resource_id: +id, type: r && r.kind === 'device' ? 'l' : 's', start });
+  }
   const t = e.target.closest('button,[data-bk]'); if (!t) return;
   const d = t.dataset;
   if (d.res) useSheet(+d.res);
   else if (d.day) { date = d.day; load(); }
   else if (d.f) { flt = d.f; render(); }
+  else if (d.bv) { bview = d.bv; try { localStorage.setItem('bview', bview); } catch {} render(); }
   else if (d.bk) bookingSheet(findBk(+d.bk));
   else if (t.id === 'logout') { try { await api('POST', '/api/logout'); } catch {} S = null; adm = null; boot(); }
   else if (t.id === 'chgPw') pwSheet();
