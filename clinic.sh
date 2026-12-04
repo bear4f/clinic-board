@@ -2,8 +2,8 @@
 # clinic —— 手术室与光电排班 运维命令（install.sh 会把它链接到 /usr/local/bin/clinic）
 #
 #   clinic status              查看运行状态和当前版本
-#   clinic update [版本|main]  一键更新：自动备份 → 拉取 → 构建 → 健康检查，失败自动回滚
-#   clinic rollback [版本]     回到上一个版本（或指定版本，如 v1.0.0）
+#   clinic update [版本]       一键更新到 GitHub 最新版：自动备份 → 拉取 → 构建 → 健康检查，失败自动回滚
+#   clinic rollback [版本]     回到更新前的版本（或指定版本 / 提交号）
 #   clinic versions            列出可用版本和更新历史
 #   clinic backup              立即备份数据库
 #   clinic restore <文件名>    用 data/backups 里的备份恢复数据库
@@ -23,7 +23,9 @@ die()  { printf '\033[1;31m✘ %s\033[0m\n' "$*" >&2; exit 1; }
 dc()   { docker compose "$@"; }
 
 [ -f .env ] || die "缺少 .env，请先运行 install.sh"
-cur_ver()  { git describe --tags --always 2>/dev/null || echo dev; }
+cur_ver()  { # 有标签用标签，否则用 v<package.json 版本>-<提交号>
+  git describe --tags --exact-match 2>/dev/null && return
+  echo "v$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' package.json | head -n1)-$(git rev-parse --short HEAD 2>/dev/null || echo dev)"; }
 set_env()  { if grep -q "^$1=" .env; then sed -i "s|^$1=.*|$1=$2|" .env; else echo "$1=$2" >> .env; fi; }
 running()  { [ -n "$(dc ps -q app 2>/dev/null)" ]; }
 fix_perm() { chown -R 1000:1000 data 2>/dev/null || true; }
@@ -57,20 +59,18 @@ deploy() { # $1 = git 引用（标签 / 提交 / origin/main）
   APP_VERSION="$v" dc up -d --build --remove-orphans
 }
 
-latest_tag() { git tag -l 'v*' --sort=-v:refname | head -n1; }
 
 cmd="${1:-status}"; shift || true
 case "$cmd" in
   status)
     dc ps
     echo "当前版本：$(cur_ver)"
-    echo "最新发布：$(latest_tag || true)"
+    git fetch -q origin 2>/dev/null && [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ] && echo "有新版本：执行 clinic update 更新" || echo "已是最新版本"
     ;;
   update|upgrade)
     say "获取最新代码 ..."
     git fetch -q --tags --force origin
-    target="${1:-}"
-    if [ -z "$target" ]; then target="$(latest_tag)"; [ -n "$target" ] || target=origin/main; fi
+    target="${1:-origin/main}"
     [ "$target" = main ] && target=origin/main
     git rev-parse -q --verify "$target^{commit}" >/dev/null || die "找不到版本 $target（用 clinic versions 查看）"
     prev_commit="$(git rev-parse HEAD)"; prev_ver="$(cur_ver)"
@@ -106,7 +106,9 @@ case "$cmd" in
   versions)
     git fetch -q --tags origin 2>/dev/null || true
     echo "当前版本：$(cur_ver)"
-    echo "可用版本（新→旧）："; git tag -l 'v*' --sort=-v:refname | head -n 15 | sed 's/^/  /'
+    echo "GitHub 上最近的版本（新→旧，可用 clinic update <提交号> 或 clinic rollback <提交号>）："
+    git log -15 --format='  %h  %cd  %s' --date=format:'%Y-%m-%d %H:%M' origin/main
+    t="$(git tag -l 'v*' --sort=-v:refname | head -n 10 | tr '\n' ' ')"; [ -n "$t" ] && echo "版本标签：$t"
     echo "最近更新记录（时间 / 更新前版本 / 提交 / 备份）："; [ -s "$HIST" ] && tail -n 10 "$HIST" | sed 's/^/  /' || echo "  （无）"
     ;;
   backup)

@@ -72,12 +72,12 @@ fi
 chmod +x clinic.sh install.sh
 ln -sf "$DIR/clinic.sh" /usr/local/bin/clinic
 
-# 部署最新发布版本（没有发布版本时用 main）
-TARGET="$(git tag -l 'v*' --sort=-v:refname | head -n1)"; [ -n "$TARGET" ] || TARGET=origin/main
+# 默认部署 main 分支最新版本；可用 VERSION=v1.0.0 或提交号固定版本
+TARGET="${VERSION:-origin/main}"
 if [ "$FIRST" = 1 ]; then
   git -c advice.detachedHead=false checkout -q "$TARGET"
   mkdir -p data && chown -R 1000:1000 data
-  V="$(git describe --tags --always)"; sed -i "s|^APP_VERSION=.*|APP_VERSION=$V|" .env
+  V="$(git describe --tags --exact-match 2>/dev/null || echo "v$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' package.json | head -n1)-$(git rev-parse --short HEAD)")"; sed -i "s|^APP_VERSION=.*|APP_VERSION=$V|" .env
   say "构建并启动 $V（首次需要几分钟）..."
   APP_VERSION="$V" docker compose up -d --build
 else
@@ -90,7 +90,7 @@ for i in $(seq 1 45); do docker compose exec -T app wget -qO- http://127.0.0.1:8
 . ./.env
 IP="$(curl -fsS -4 --max-time 5 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')"
 echo
-ok "安装完成！版本 $(git describe --tags --always)"
+ok "安装完成！版本 $(grep '^APP_VERSION=' .env | cut -d= -f2)"
 if [ -n "${DOMAIN:-}" ]; then echo "  访问地址：https://$DOMAIN"; else
   echo "  访问地址：http://$IP:$HTTP_PORT"
   echo "  （提示：正式使用请绑定域名启用 HTTPS，避免密码和顾客信息明文传输）"

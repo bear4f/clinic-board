@@ -38,25 +38,19 @@ curl -fsSL https://raw.githubusercontent.com/bear4f/clinic-board/main/install.sh
 ## 二、更新与回滚
 
 ```bash
-clinic update            # 更新到最新发布版本：自动备份 → 拉取 → 构建 → 健康检查，新版本起不来会自动回滚
-clinic update v1.2.0     # 更新到指定版本
-clinic update main       # 更新到 GitHub 上最新的提交（尝鲜用）
+clinic update            # 更新到 GitHub 最新版：自动备份 → 拉取 → 构建 → 健康检查，新版本起不来会自动回滚
 clinic rollback          # 退回到更新前的版本
-clinic rollback v1.0.0   # 退回到指定版本
-clinic versions          # 查看所有版本和更新记录
-clinic status            # 查看运行状态
+clinic versions          # 查看最近的版本（提交号）和更新记录
+clinic update a1e68b0    # 切换到指定版本（提交号或版本标签都可以）
+clinic status            # 查看运行状态，以及是否有新版本
 clinic logs              # 查看日志
 ```
 
 回滚只切换程序版本，**不会丢失**之后新增的预约。数据库只做“新增字段 / 新增表”的变更，所以旧版本也能读取新数据。
 
-**发布新版本**（开发者）：改完代码推到 `main`，然后打一个标签即可：
+**发布新版本**（开发者）：`main` 分支就是正式版本，代码推送到 `main` 后，在服务器上执行 `clinic update` 即可更新。版本号显示为 `v<package.json 中的版本>-<提交号>`，例如 `v1.0.0-a1e68b0`；也可以打 `v1.1.0` 这样的标签，标签会作为版本名显示。
 
-```bash
-git tag v1.1.0 && git push origin v1.1.0
-```
-
-服务器上执行 `clinic update` 就会更新到这个版本。
+安装时想固定某个版本，可以在安装命令里加 `VERSION=提交号`。
 
 ## 三、备份与恢复
 
