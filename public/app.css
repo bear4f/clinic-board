@@ -238,6 +238,8 @@ fieldset{border:0;padding:0;margin:0;min-width:0}
 .fld input,.fld select,.fld textarea{width:100%;font-size:16px;border:0;background:none;padding:8px 0;min-height:44px}
 .fld textarea{resize:vertical;height:56px}
 .fld .seg{justify-self:start}
+.fld .pk{display:flex;flex-direction:column}
+.fld .pk input{border-top:1px dashed var(--line2)}
 .fld .inl{display:flex;gap:6px;align-items:center}
 .fld .inl button{flex:none}
 .row{display:flex;gap:10px;margin-top:14px;flex-wrap:wrap}

@@ -86,6 +86,18 @@ function bkState(b) {
   return '';
 }
 const opts = (arr, v) => arr.map(o => `<option value="${esc(o.v)}"${String(o.v) === String(v) ? ' selected' : ''}>${esc(o.t)}</option>`).join('');
+// 项目选择：下拉选预设项目，选“其他”再手动输入（不用 datalist，手机上它的候选框会挡住输入框）
+const OTHER = '__other__';
+const projOpts = (labels, v) => '<option value="">请选择</option>' + labels.map(l => `<option value="${esc(l)}"${l === v ? ' selected' : ''}>${esc(l)}</option>`).join('')
+  + `<option value="${OTHER}"${v && !labels.includes(v) ? ' selected' : ''}>其他（手动填写）</option>`;
+const projField = (id, labels, v) => `<div class="pk"><select id="${id}S" required>${projOpts(labels, v)}</select><input id="${id}" value="${esc(v)}" placeholder="输入项目名称" maxlength="40" autocomplete="off"${v && !labels.includes(v) ? '' : ' hidden'}></div>`;
+function projBind(id) {
+  const s = $(id + 'S'), i = $(id);
+  s.onchange = () => { const o = s.value === OTHER; i.hidden = !o; if (o) { if (s.dataset.last !== OTHER) i.value = ''; i.focus(); } else i.value = s.value; s.dataset.last = s.value; };
+  s.dataset.last = s.value;
+}
+function projSet(id, labels, v) { const s = $(id + 'S'), i = $(id); s.innerHTML = projOpts(labels, v); i.value = v; i.hidden = !(v && !labels.includes(v)); s.dataset.last = s.value; }
+const projVal = id => $(id).value.trim();
 function open(html) { $('panel').innerHTML = html; $('sheet').classList.add('on'); const f = $('panel').querySelector('input,select,button'); f && f.focus({ preventScroll: true }); }
 function close() { $('sheet').classList.remove('on'); }
 $('sheet').addEventListener('click', e => { if (e.target === $('sheet') || e.target.closest('[data-close]')) close(); });
@@ -149,17 +161,19 @@ function useSheet(id) {
   <form id="uf">
    <div class="fld"><label for="uBk">关联预约</label><select id="uBk"><option value="">不关联（临时安排）</option>${cands.map(b =>
      `<option value="${b.id}"${b.id === pre.booking_id ? ' selected' : ''}>${esc(b.start)} ${esc(b.project)} · ${esc(docName(b.surgeon_id))} · ${esc(b.patient || '未填顾客')}${b.resource_id !== r.id ? '（原定' + esc(resName(b.resource_id)) + '）' : ''}</option>`).join('')}</select></div>
-   <div class="fld"><label for="uProj">当前项目</label><input id="uProj" list="uProjL" value="${esc(pre.project)}" placeholder="选择或输入" required><datalist id="uProjL">${S.options[type].map(o => `<option value="${esc(o.label)}">`).join('')}</datalist></div>
+   <div class="fld"><label for="uProjS">当前项目</label>${projField('uProj', S.options[type].map(o => o.label), pre.project)}</div>
    <div class="fld"><label for="uDoc">${dl}</label><select id="uDoc" required><option value="">请选择</option>${opts(activeDocs().map(d => ({ v: d.id, t: d.name + (d.title ? ' · ' + d.title : '') })), pre.surgeon_id)}</select></div>
    <div class="fld"><label for="uPat">顾客</label><input id="uPat" placeholder="${busy && u.patient ? '已登记：' + esc(u.patient) + '（留空不变）' : '关联预约时自动带入，可留空'}" autocomplete="off"></div>
    <div class="fld"><label for="uNote">备注</label><input id="uNote" value="${esc(pre.note)}" placeholder="如：局麻、加台" autocomplete="off"></div>
    <p class="err" id="uErr"></p>
    <div class="row">${busy ? `<button type="button" class="btn d" id="uEnd">结束使用</button><button class="btn p">保存修改</button>` : `<button type="button" class="btn" data-close>取消</button><button class="btn p">开始使用</button>`}</div>
   </form>`);
-  $('uBk').onchange = () => { const b = cands.find(x => x.id === +$('uBk').value); if (b) { $('uProj').value = b.project; $('uDoc').value = b.surgeon_id; } };
+  projBind('uProj');
+  $('uBk').onchange = () => { const b = cands.find(x => x.id === +$('uBk').value); if (b) { projSet('uProj', S.options[type].map(o => o.label), b.project); $('uDoc').value = b.surgeon_id; } };
   $('uf').onsubmit = async e => {
     e.preventDefault();
-    const body = { booking_id: +$('uBk').value || null, project: $('uProj').value, surgeon_id: +$('uDoc').value, note: $('uNote').value };
+    if (!projVal('uProj')) { $('uErr').textContent = '请选择或填写当前项目'; return; }
+    const body = { booking_id: +$('uBk').value || null, project: projVal('uProj'), surgeon_id: +$('uDoc').value, note: $('uNote').value };
     if ($('uPat').value.trim()) body.patient = $('uPat').value.trim();
     try { await api('POST', `/api/resources/${r.id}/${busy ? 'update' : 'start'}`, body); close(); toast(busy ? '已更新当前手术' : `${r.name} 已开始使用`); load(); }
     catch (err) { $('uErr').textContent = err.message; }
@@ -248,7 +262,7 @@ function bookingSheet(b, preset) {
   open(`<h2>${isNew ? '新建预约' : ro ? '预约详情' : '修改预约'}</h2>${b.is_demo ? '<p class="lead">示例数据</p>' : ''}
   <form id="bf"><fieldset ${ro ? 'disabled' : ''}>
   <div class="fld"><label>类型</label><div class="seg" id="fType">${[['s', '手术'], ['l', '光电治疗']].map(([k, t]) => `<button type="button" data-v="${k}" aria-pressed="${b.type === k}">${t}</button>`).join('')}</div></div>
-  <div class="fld"><label for="fProj">项目</label><input id="fProj" list="fProjL" value="${esc(b.project)}" placeholder="选择或输入" required autocomplete="off"><datalist id="fProjL"></datalist></div>
+  <div class="fld"><label for="fProjS">项目</label>${projField('fProj', S.options[b.type].map(o => o.label), b.project)}</div>
   <div class="fld"><label for="fRes" id="lRes">手术间</label><select id="fRes" required></select></div>
   <div class="fld"><label for="fDoc">主诊医生</label><select id="fDoc" required><option value="">请选择</option>${opts(docs, b.doctor_id)}</select></div>
   <div class="fld"><label for="fSur" id="lSur">手术医生</label><select id="fSur"><option value="">同主诊医生</option>${opts(docs, b.surgeon_id !== b.doctor_id ? b.surgeon_id : '')}</select></div>
@@ -264,15 +278,17 @@ function bookingSheet(b, preset) {
     $('fType').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x.dataset.v === type));
     const res = S.resources.filter(r => r.kind === (type === 's' ? 'room' : 'device')).map(r => ({ v: r.id, t: r.name + (r.status === 'off' ? '（停用）' : '') }));
     $('fRes').innerHTML = '<option value="">请选择</option>' + opts(res, type === b.type ? b.resource_id : '');
-    $('fProjL').innerHTML = S.options[type].map(o => `<option value="${esc(o.label)}">`).join('');
+    const L = S.options[type].map(o => o.label), pv = projVal('fProj');
+    projSet('fProj', L, type === b.type || L.includes(pv) ? pv : '');
     $('lRes').textContent = type === 's' ? '手术间' : '仪器'; $('lSur').textContent = type === 's' ? '手术医生' : '操作医生';
   };
-  draw();
+  draw(); projBind('fProj');
   $('fType').onclick = e => { const v = e.target.closest('button')?.dataset.v; if (v && !ro) { type = v; draw(); } };
   const reveal = $('fReveal');
   if (reveal) reveal.onclick = async () => { try { const r = await api('GET', `/api/bookings/${b.id}/patient`); $('fPat').value = r.patient; reveal.remove(); } catch (e) { $('fErr').textContent = e.message; } };
   const save = async force => {
-    const body = { type, project: $('fProj').value, resource_id: +$('fRes').value, doctor_id: +$('fDoc').value, surgeon_id: +$('fSur').value || +$('fDoc').value,
+    if (!projVal('fProj')) { $('fErr').textContent = '请选择或填写项目'; return; }
+    const body = { type, project: projVal('fProj'), resource_id: +$('fRes').value, doctor_id: +$('fDoc').value, surgeon_id: +$('fSur').value || +$('fDoc').value,
       date: $('fDate').value, start: $('fStart').value, dur: +$('fDur').value, note: $('fNote').value, force };
     const p = $('fPat').value.trim(); if (isNew || p) body.patient = p;
     try { await api(isNew ? 'POST' : 'PUT', isNew ? '/api/bookings' : `/api/bookings/${b.id}`, body); date = body.date; close(); toast('预约已保存'); load(); }
