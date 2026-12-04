@@ -360,7 +360,7 @@ function meView() {
   <section class="sec"><h3>手术项目选项</h3>${optList('s')}<form class="add" data-add="opt-s"><input name="label" placeholder="新增手术项目" required maxlength="30"><button>添加</button></form></section>
   <section class="sec"><h3>光电项目选项</h3>${optList('l')}<form class="add" data-add="opt-l"><input name="label" placeholder="新增光电项目" required maxlength="30"><button>添加</button></form></section>
   <section class="sec"><h3>账号与权限<span>管理员 / 工作人员 / 只读</span></h3>${adm.users.map(u => `<div class="it"><span>${esc(u.name)} <small>${esc(u.username)}${u.active ? '' : ' · 已停用'}${u.must_change ? ' · 未改初始密码' : ''}</small></span>
-    <select data-urole="${u.id}" aria-label="角色">${opts(Object.entries(ROLE).map(([v, t]) => ({ v, t })), u.role)}</select>
+    <select data-urole="${u.id}" aria-label="角色">${opts(Object.entries(ROLE).filter(([v]) => v !== 'guest').map(([v, t]) => ({ v, t })), u.role)}</select>
     <button class="x" data-ureset="${u.id}">重置密码</button><button class="x" data-uact="${u.id}" data-on="${u.active ? 0 : 1}">${u.active ? '停用' : '启用'}</button></div>`).join('')}
     <form class="add" data-add="user"><input name="name" placeholder="姓名" required maxlength="20"><input name="username" placeholder="登录账号（字母数字）" required maxlength="30" pattern="[A-Za-z0-9_.\\-]{2,30}"><select name="role"><option value="staff">工作人员</option><option value="viewer">只读</option><option value="admin">管理员</option></select><button>添加</button></form>
     <p class="note">工作人员：可开始/结束手术间、增改预约。只读：只能查看，顾客姓名始终脱敏。</p></section>
