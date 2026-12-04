@@ -197,3 +197,9 @@ fieldset{border:0;padding:0;margin:0;min-width:0}
 .g-blk.ghost{background:transparent;box-shadow:none;outline:1.5px dashed color-mix(in srgb,var(--mute) 70%,transparent);outline-offset:-2px;color:var(--mute)}
 .g-blk:hover{filter:brightness(.97)}
 @media(max-width:600px){.g-row{grid-template-columns:84px minmax(0,1fr)}.g-name{padding:6px 8px}.g-name b{font-size:14px}.g-sum{margin:0;flex-basis:100%}}
+
+/* 拖动排序 */
+.drag{border:0;background:none;color:var(--mute);width:32px;height:36px;margin-left:-6px;font-size:18px;line-height:1;cursor:grab;touch-action:none;border-radius:8px;flex:none}
+.drag:hover{background:var(--bg);color:var(--ink)}
+.drag:active{cursor:grabbing}
+.it.dragging{background:color-mix(in srgb,var(--brand) 10%,var(--card));border-radius:10px;box-shadow:0 6px 16px rgba(0,0,0,.12);position:relative;z-index:2}

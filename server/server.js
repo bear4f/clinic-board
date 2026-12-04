@@ -305,6 +305,16 @@ on('PUT', '/api/admin/doctors/:id', 'admin', (req, b, res, id) => {
   run('UPDATE doctors SET name=?, title=? WHERE id=?', str(b.name ?? d.name, 20, '医生姓名', true), str(b.title ?? d.title, 20, '职称'), id);
   audit(req, '修改医生', d.name); return { ok: true };
 });
+// 拖动排序：按传入的 id 顺序重写 sort
+on('PUT', '/api/admin/order', 'admin', req => {
+  const kind = req.body.kind, ids = Array.isArray(req.body.ids) ? req.body.ids.map(int) : [];
+  if (!['doctor', 'room', 'device'].includes(kind) || !ids.length || ids.some(x => !x) || ids.length > 500) bad('排序参数错误');
+  const stmt = kind === 'doctor' ? db.prepare('UPDATE doctors SET sort=? WHERE id=?') : db.prepare('UPDATE resources SET sort=? WHERE id=? AND kind=?');
+  db.exec('BEGIN');
+  try { ids.forEach((id, i) => kind === 'doctor' ? stmt.run(i, id) : stmt.run(i, id, kind)); db.exec('COMMIT'); }
+  catch (e) { db.exec('ROLLBACK'); throw e; }
+  audit(req, '调整顺序', { doctor: '医生', room: '手术间', device: '光电仪器' }[kind]); return { ok: true };
+});
 on('DELETE', '/api/admin/doctors/:id', 'admin', (req, b, res, id) => {
   const d = q1('SELECT * FROM doctors WHERE id=?', id); if (!d) bad('医生不存在', 404);
   run('UPDATE doctors SET active=0 WHERE id=?', id); audit(req, '停用医生', d.name); return { ok: true };

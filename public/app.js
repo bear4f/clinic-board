@@ -202,8 +202,7 @@ function bookings() {
       const using = S.resources.filter(r => r.status === 'busy' && r.use.surgeon_id === d.id);
       return { kind: 'doc', id: d.id, label: d.name, items, always: !!d.active,
         busy: using.length ? `正在 ${using.map(r => r.name).join('、')}` : '' };
-    }).filter(r => r.always || r.items.length)
-      .sort((a, b) => (b.items.length > 0) - (a.items.length > 0));
+    }).filter(r => r.always || r.items.length); // 按管理里设置的顺序排列
     main = gantt(rows, list, '还没有医生');
   } else if (bview === 'res') {
     const kinds = flt === 's' ? ['room'] : flt === 'l' ? ['device'] : ['room', 'device'];
@@ -300,7 +299,7 @@ function doctors() {
       <span class="cnt">${isToday ? '今日' : esc(date.slice(5))} ${ops.length} 台 · ${Math.round(mins / 6) / 10} 小时</span></header>${now}
       ${mine.length ? `<div class="tl">${blocks}${isToday && nm > lo && nm < hi ? `<span class="nowl" data-x="${(nm - lo) / span * 100}"></span>` : ''}</div>
       <div class="axis"><span>${fromMin(lo)}</span><span>${fromMin(lo + span / 2)}</span><span>${fromMin(hi)}</span></div>${rows}` : ''}</article>` };
-  }).sort((a, b) => b.busy - a.busy || (b.n > 0) - (a.n > 0));
+  }); // 按管理里设置的顺序排列
   return `<div class="bar">${dayStrip()}</div>
   <p class="hint">每位医生${date === S.today ? '今日' : '当日'}的手术与光电安排。时间轴显示其主刀/操作的项目，红色为进行中。</p>
   <div class="docs">${cards.map(c => c.html).join('') || `<p class="empty">还没有医生${isAdmin() ? '，到“管理”里添加' : ''}</p>`}</div>`;
@@ -318,7 +317,8 @@ function meView() {
     <p class="note">顾客信息仅供院内工作使用。查看全名、修改预约等操作都会记录在日志中。</p></section>`;
   if (!isAdmin()) return h + '</div>';
   if (!adm) { loadAdmin(); return h + '<section class="sec"><p class="empty">正在加载管理数据…</p></section></div>'; }
-  const resList = kind => adm.resources.filter(r => r.kind === kind).map(r => `<div class="it"><span>${esc(r.name)} <small>${esc(r.sub)}</small></span>
+  const DRAG = '<button type="button" class="drag" aria-label="拖动排序（也可用上下方向键）" title="按住拖动排序">⠿</button>';
+  const resList = kind => adm.resources.filter(r => r.kind === kind).map(r => `<div class="it" data-sort="${kind}" data-id="${r.id}">${DRAG}<span>${esc(r.name)} <small>${esc(r.sub)}</small></span>
     ${r.status === 'busy' ? '<small>使用中</small>' : `<select data-rst="${r.id}" aria-label="状态"><option value="idle"${r.status === 'idle' ? ' selected' : ''}>可用</option><option value="off"${r.status === 'off' ? ' selected' : ''}>停用</option></select>`}
     <button class="x" data-redit="${r.id}">改名</button><button class="x" data-rdel="${r.id}" aria-label="删除">删除</button></div>`).join('');
   const optList = k => S.options[k].map(o => `<div class="it"><span>${esc(o.label)}</span><button class="x" data-odel="${o.id}">删除</button></div>`).join('');
@@ -327,7 +327,7 @@ function meView() {
     <form class="add" data-add="room"><input name="name" placeholder="名称，如 7号手术间" required maxlength="30"><input name="sub" placeholder="说明（可选）" maxlength="40"><button>添加</button></form></section>
   <section class="sec"><h3>光电仪器<span>${adm.resources.filter(r => r.kind === 'device').length} 台</span></h3>${resList('device')}
     <form class="add" data-add="device"><select name="icon" aria-label="类型"><option value="u">超声</option><option value="r">射频</option><option value="l">激光/光</option></select><input name="name" placeholder="名称，如 Fotona 4D" required maxlength="30"><input name="sub" placeholder="所在治疗室" maxlength="40"><button>添加</button></form></section>
-  <section class="sec"><h3>医生<span>主诊 / 手术医生下拉选项</span></h3>${activeDocs().map(d => `<div class="it"><span>${esc(d.name)} <small>${esc(d.title)}</small></span><button class="x" data-dedit="${d.id}">修改</button><button class="x" data-ddel="${d.id}">停用</button></div>`).join('')}
+  <section class="sec"><h3>医生<span>按住 ⠿ 拖动调整顺序</span></h3>${activeDocs().map(d => `<div class="it" data-sort="doctor" data-id="${d.id}">${DRAG}<span>${esc(d.name)} <small>${esc(d.title)}</small></span><button class="x" data-dedit="${d.id}">修改</button><button class="x" data-ddel="${d.id}">停用</button></div>`).join('')}
     <form class="add" data-add="doctor"><input name="name" placeholder="姓名" required maxlength="20"><input name="title" placeholder="职称（可选）" maxlength="20"><button>添加</button></form></section>
   <section class="sec"><h3>手术项目选项</h3>${optList('s')}<form class="add" data-add="opt-s"><input name="label" placeholder="新增手术项目" required maxlength="30"><button>添加</button></form></section>
   <section class="sec"><h3>光电项目选项</h3>${optList('l')}<form class="add" data-add="opt-l"><input name="label" placeholder="新增光电项目" required maxlength="30"><button>添加</button></form></section>
@@ -370,7 +370,7 @@ function pwSheet() {
 // ---------- 渲染 / 事件 ----------
 const TITLES = { or: '手术室', dev: '光电仪器', bk: '预约', doc: '医生', me: '我的' };
 function render() {
-  if (!S) return;
+  if (!S || dragging) return;
   $('clinicName').textContent = S.settings.clinic_name; document.title = S.settings.clinic_name;
   $('meTab').textContent = isAdmin() ? '管理' : isGuest() ? '登录' : '我的';
   $('clock').textContent = `${S.me.name} · ${hm(new Date())}`;
@@ -460,6 +460,41 @@ V.addEventListener('submit', async e => {
   else if (k === 'doctor') r = await act('POST', '/api/admin/doctors', v, '已添加');
   else if (k === 'opt-s' || k === 'opt-l') r = await act('POST', '/api/admin/options', { kind: k.slice(-1), label: v.label }, '已添加');
   else if (k === 'user') { r = await act('POST', '/api/admin/users', v); if (r) showPassword('账号已创建', v.name, `账号 ${v.username}　密码 ${r.password}`); }
+});
+// ---------- 拖动排序（医生 / 手术间 / 仪器），鼠标和手指都可用 ----------
+let dragging = false;
+function sortIds(row) { return [...row.parentElement.querySelectorAll(`[data-sort="${row.dataset.sort}"]`)].map(x => +x.dataset.id); }
+async function saveOrder(row, before) {
+  const ids = sortIds(row);
+  if (ids.join() === before.join()) return;
+  const r = await act('PUT', '/api/admin/order', { kind: row.dataset.sort, ids }, '顺序已保存');
+  if (!r) render();
+}
+V.addEventListener('pointerdown', e => {
+  const h = e.target.closest('.drag'); if (!h || e.button > 0) return;
+  e.preventDefault();
+  const row = h.closest('[data-sort]'), list = row.parentElement, before = sortIds(row);
+  dragging = true; row.classList.add('dragging');
+  const move = ev => {
+    const sibs = [...list.querySelectorAll(`[data-sort="${row.dataset.sort}"]`)].filter(x => x !== row);
+    const tgt = sibs.find(x => { const r = x.getBoundingClientRect(); return ev.clientY < r.top + r.height / 2; });
+    if (tgt) { if (row.nextElementSibling !== tgt) list.insertBefore(row, tgt); }
+    else if (sibs.length && sibs[sibs.length - 1].nextElementSibling !== row) sibs[sibs.length - 1].after(row);
+  };
+  const up = () => {
+    window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+    row.classList.remove('dragging'); dragging = false; saveOrder(row, before);
+  };
+  // 监听整个窗口：行在列表里移动位置后仍能继续跟随手指/鼠标
+  window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+});
+V.addEventListener('keydown', e => {
+  const h = e.target.closest('.drag'); if (!h || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+  e.preventDefault();
+  const row = h.closest('[data-sort]'), before = sortIds(row), sel = `[data-sort="${row.dataset.sort}"]`;
+  if (e.key === 'ArrowUp' && row.previousElementSibling?.matches(sel)) row.previousElementSibling.before(row);
+  else if (e.key === 'ArrowDown' && row.nextElementSibling?.matches(sel)) row.nextElementSibling.after(row);
+  h.focus(); saveOrder(row, before);
 });
 setInterval(() => { if (S && !$('app').hidden && !$('sheet').classList.contains('on') && tab !== 'me') render(); }, 30000);
 boot();
