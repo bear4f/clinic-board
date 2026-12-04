@@ -14,6 +14,7 @@ const TRUST_PROXY = process.env.TRUST_PROXY === '1';
 const COOKIE_SECURE = process.env.COOKIE_SECURE === '1';
 const SESSION_MS = (+process.env.SESSION_HOURS || 12) * 3600e3;
 const COOKIE = 'cb_sid';
+const STARTED = Date.now().toString(36);
 const db = openDb();
 
 // ---------- 工具 ----------
@@ -416,7 +417,15 @@ function serveStatic(req, res, p) {
   if (!f.startsWith(PUB + path.sep)) { res.writeHead(404); return res.end(); }
   fs.readFile(f, (err, buf) => {
     if (err) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Not found'); }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'application/octet-stream', 'Cache-Control': p === '/index.html' ? 'no-cache' : 'public, max-age=300' });
+    // 缓存策略：页面每次都向服务器确认；脚本和样式带版本号（?v=），更新后网址变化，
+    // 不会被浏览器或 Cloudflare 缓存住旧版本
+    let cache = 'no-cache';
+    if (p === '/index.html') {
+      const v = encodeURIComponent(VERSION === 'dev' ? STARTED : VERSION);
+      buf = Buffer.from(buf.toString('utf8').replace(/(src|href)="(app\.js|app\.css)"/g, `$1="$2?v=${v}"`));
+      cache = 'no-cache, no-store';
+    } else if (req.url.includes('?v=')) cache = 'public, max-age=31536000, immutable';
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'application/octet-stream', 'Cache-Control': cache });
     res.end(buf);
   });
 }
